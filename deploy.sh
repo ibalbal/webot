@@ -30,7 +30,7 @@ while IFS= read -r line || [ -n "${line}" ]; do
     *) fail "不支持的配置字段：${key}" ;;
   esac
 done < "${config}"
-DEPLOY_BASE_REGISTRY=${DEPLOY_BASE_REGISTRY:-hub.rat.dev/library}
+DEPLOY_BASE_REGISTRY=${DEPLOY_BASE_REGISTRY:-auto}
 DEPLOY_IMAGE=${DEPLOY_IMAGE:-webot:local}
 DEPLOY_CONTAINER=${DEPLOY_CONTAINER:-webot}
 DEPLOY_BIND=${DEPLOY_BIND:-127.0.0.1}
@@ -81,7 +81,7 @@ if [ "${DEPLOY_BASE_REGISTRY}" = auto ]; then
   command -v timeout >/dev/null 2>&1 || fail '自动选源需要timeout（Linux coreutils）；也可显式设置DEPLOY_BASE_REGISTRY。'
   : > "${ROOT}/.deploy/registry-check.log"
   selected_registry=
-  for candidate in hub.rat.dev/library public.ecr.aws/docker/library registry-1.docker.io/library; do
+  for candidate in public.ecr.aws/docker/library registry-1.docker.io/library; do
     printf '检查基础镜像仓库：%s（每个镜像最多15秒）\n' "${candidate}"
     candidate_ok=yes
     for image in node:22.12.0-bookworm-slim golang:1.25.5-bookworm debian:bookworm-slim; do
