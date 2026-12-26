@@ -110,6 +110,7 @@ func (s *Server) Handler() http.Handler {
 	s.registerWebhookRoutes(protected)
 	s.registerScheduleRoutes(protected)
 	s.registerRuleRoutes(protected)
+	s.registerWorkflowRoutes(mux, protected)
 	s.registerRouterRoutes(protected)
 
 	// Push WebSocket (browser real-time events)

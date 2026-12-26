@@ -105,15 +105,19 @@ func callRule(ctx context.Context, client *http.Client, rule *store.Rule, run *s
 		RunID: run.ID, RuleID: run.RuleID, BotID: run.BotID, MessageID: strconv.FormatInt(run.MessageID, 10),
 		SenderID: run.Sender, Text: run.Text, Query: query,
 	})
-	req, err := http.NewRequestWithContext(ctx, http.MethodPost, rule.URL, bytes.NewReader(data))
+	return callAutomationHTTP(ctx, client, rule.URL, rule.Secret, run.ID, data)
+}
+
+func callAutomationHTTP(ctx context.Context, client *http.Client, url, secret, key string, data []byte) (map[string]any, int, string) {
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, url, bytes.NewReader(data))
 	if err != nil {
 		return nil, 0, "接口地址无效"
 	}
 	req.Header.Set("Content-Type", "application/json")
 	req.Header.Set("Accept", "application/json")
-	req.Header.Set("Idempotency-Key", run.ID)
-	if rule.Secret != "" {
-		req.Header.Set("Authorization", "Bearer "+rule.Secret)
+	req.Header.Set("Idempotency-Key", key)
+	if secret != "" {
+		req.Header.Set("Authorization", "Bearer "+secret)
 	}
 	resp, err := client.Do(req)
 	if err != nil {

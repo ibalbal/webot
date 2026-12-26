@@ -420,21 +420,34 @@ func (s *Server) SetupSkillHub() {
 			return false
 		}
 
+		trace := &store.DebugMessage{Route: "fallback", Status: "skipped", Detail: "没有匹配的处理方式", Replayable: true}
+		defer s.recordMessageRoute(in, trace, time.Now())
 		// 1. Global system commands (菜单/我的/兑换) always work, even inside captured AI Control chats.
 		_, isSystemCmd := eng.Router().MatchSystemCommand(in.Content)
 
 		// 2. If not a global system command, check active AI Control captured chat or /webot command.
 		if !isSystemCmd && in.Bot.AIControlEnabled && s.BotManager.ChatRoute(in.Bot.ID, in.Message.Sender, in.Content) {
+			trace.Route, trace.Status, trace.Detail = "control", "succeeded", "已转交电脑控制会话"
 			if err := s.BotManager.HandleMessage(in.Bot, in.Message.Sender, in.MsgType, in.Content, in.Message.ExternalID, in.SourceMessageDBID); err != nil {
+				trace.Status, trace.Detail = "failed", "电脑控制处理失败"
 				slog.Error("ai-control handle message failed", "bot", in.Bot.ID, "err", err)
 			}
 			return true
 		}
 
-		// 3. A matching automation rule owns its incoming message. Reserved
-		// commands and active control chats stay in their original handlers.
-		if !isSystemCmd && s.queueMessageRule(in) {
-			return true
+		// 3. Keep a single owner for each message. Workflows precede simple rules.
+		if !isSystemCmd {
+			if matched, reason := s.queueMessageWorkflow(in); matched {
+				trace.Route, trace.Status, trace.Detail = "workflow", "queued", "命中已发布工作流"
+				if reason != "" {
+					trace.Status, trace.Detail, trace.Replayable = "failed", reason, false
+				}
+				return true
+			}
+			if s.queueMessageRule(in) {
+				trace.Route, trace.Status, trace.Detail = "rule", "queued", "命中简单规则"
+				return true
+			}
 		}
 
 		// 4. Route unmatched messages through the unified Skill Engine.
@@ -453,11 +466,29 @@ func (s *Server) SetupSkillHub() {
 			RequestID: in.Message.ExternalID,
 		})
 		if err != nil {
+			trace.Status, trace.Detail = "failed", "技能引擎处理失败"
 			slog.Error("skill engine handle failed", "bot", in.Bot.ID, "err", err)
 			return false
 		}
+		switch {
+		case isSystemCmd:
+			trace.Route, trace.Detail = "system", "系统命令"
+		case res.Kind == skill.ResultKindBlocked:
+			trace.Route, trace.Detail = "blocked", "访客已被限制"
+		case in.MsgType != "text":
+			trace.Route, trace.Detail = "media", "非文字消息，不触发工作流"
+		case res.SkillSlug != "":
+			trace.Route, trace.Detail = "skill", "命中技能 "+res.SkillSlug
+		case res.Kind == skill.ResultKindAIChat:
+			trace.Route, trace.Detail = "skill", "AI 对话"
+		default:
+			trace.Detail = "未命中工作流和简单规则，进入默认处理"
+		}
 		if !res.Handled {
 			return false
+		}
+		if res.Kind == skill.ResultKindError {
+			trace.Status, trace.Detail = "failed", "技能执行失败"
 		}
 		if strings.TrimSpace(res.Reply) == "" {
 			return true
@@ -466,6 +497,7 @@ func (s *Server) SetupSkillHub() {
 		sendCtx, cancel := context.WithTimeout(ctx, 20*time.Second)
 		defer cancel()
 		if in.Instance == nil || in.Instance.Provider == nil {
+			trace.Status, trace.Detail = "failed", "机器人未连接"
 			slog.Warn("skill reply skipped: bot provider unavailable", "bot", in.Bot.ID)
 			return true
 		}
@@ -473,10 +505,15 @@ func (s *Server) SetupSkillHub() {
 			Recipient: in.Message.Sender,
 			Text:      res.Reply,
 		}); err != nil {
+			trace.Status, trace.Detail = "failed", "技能回复发送失败"
 			slog.Error("skill reply send failed", "bot", in.Bot.ID, "kind", res.Kind, "err", err)
 			return true
 		}
 
+		if trace.Status != "failed" {
+			trace.Status = "accepted"
+			trace.Detail += "，微信接口已接受回复"
+		}
 		// Record outbound reply in message history.
 		itemList, _ := json.Marshal([]map[string]any{{
 			"type":      1,

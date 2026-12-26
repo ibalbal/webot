@@ -153,6 +153,7 @@ func main() {
 	workers.Go(func() { srv.RunAIControlWorker(ctx) })
 	workers.Go(func() { srv.RunScheduleWorker(ctx) })
 	workers.Go(func() { srv.RunRuleWorker(ctx) })
+	workers.Go(func() { srv.RunWorkflowWorker(ctx) })
 	workers.Go(func() { srv.RunWebhookWorker(ctx) })
 	workers.Go(func() { srv.RunSendWorker(ctx) })
 	workersDone := make(chan struct{})

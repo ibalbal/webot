@@ -1,7 +1,9 @@
-import { useState } from "react";
+import { lazy, Suspense, useState } from "react";
 import { Link, useSearchParams } from "react-router-dom";
 import {
   CalendarClock,
+  GitBranch,
+  Activity,
   Workflow,
   Webhook as HookIcon,
   Trash2,
@@ -31,6 +33,8 @@ import { RuleList } from "@/components/rule-list";
 import { ScheduleEditor } from "@/components/schedule-editor";
 import { DeliveryLog, WebhookEditor, WebhookGuide } from "@/components/webhook-editor";
 
+const Workflows = lazy(() => import("@/components/workflows"));
+
 const statusLabels = {
   queued: "排队中",
   preparing: "准备中",
@@ -47,14 +51,17 @@ export function AutomationPage() {
   const selected = params.get("bot");
   const bot = selected ? bots.find((b) => b.id === selected) : bots[0];
   const tab = params.get("tab");
-  const kind = tab === "webhooks" || tab === "rules" ? tab : "schedules";
+  const kind =
+    tab === "webhooks" || tab === "rules" || tab === "workflows" || tab === "debug"
+      ? tab
+      : "schedules";
   return (
     <div className="min-w-0 space-y-6">
       <header className="flex flex-wrap items-center justify-between gap-4">
         <div>
           <h1 className="text-2xl font-bold tracking-tight">自动化</h1>
           <p className="mt-1 text-sm text-muted-foreground">
-            配置私聊回复规则、定时通知和机器人事件回调。
+            编排工作流、配置自动通知，查看每条私聊的处理过程。
           </p>
         </div>
         {bots.length > 0 && (
@@ -77,7 +84,15 @@ export function AutomationPage() {
         )}
       </header>
       <Tabs value={kind} onValueChange={(tab) => setParams(bot ? { tab, bot: bot.id } : { tab })}>
-        <TabsList className="max-w-full [&_svg]:max-[380px]:hidden">
+        <TabsList className="max-w-full h-auto flex-wrap justify-start gap-1 [&_svg]:max-[600px]:hidden [&_button]:max-[600px]:px-2">
+          <TabsTrigger value="workflows" className="gap-1.5">
+            <GitBranch className="size-4" />
+            工作流
+          </TabsTrigger>
+          <TabsTrigger value="debug" className="gap-1.5">
+            <Activity className="size-4" />
+            消息调试
+          </TabsTrigger>
           <TabsTrigger value="schedules" className="gap-1.5">
             <CalendarClock className="size-4" />
             定时任务
@@ -108,6 +123,10 @@ export function AutomationPage() {
             </Link>
           )}
         </div>
+      ) : kind === "workflows" || kind === "debug" ? (
+        <Suspense fallback={<p role="status">正在加载自动化工具…</p>}>
+          <Workflows key={bot.id + kind} bot={bot} debug={kind === "debug"} />
+        </Suspense>
       ) : kind === "rules" ? (
         <RuleList key={bot.id} bot={bot} />
       ) : (
