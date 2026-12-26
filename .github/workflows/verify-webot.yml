@@ -1,0 +1,75 @@
+name: Verify webot
+
+on:
+  push:
+    branches: [main, master, "local/**", "webot/**"]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  verify:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    services:
+      postgres:
+        image: postgres:16
+        env:
+          POSTGRES_USER: webot_ci
+          POSTGRES_PASSWORD: webot_ci_test_only
+          POSTGRES_DB: webot_test
+        ports:
+          - 54321:5432
+        options: >-
+          --health-cmd "pg_isready -U webot_ci -d webot_test"
+          --health-interval 5s --health-timeout 5s --health-retries 10
+    env:
+      TEST_DATABASE_URL: postgres://webot_ci:webot_ci_test_only@127.0.0.1:54321/webot_test?sslmode=disable
+      TEST_PG_BIN: /usr/lib/postgresql/16/bin
+      WEBOT_REQUIRE_PG: "1"
+    steps:
+      - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd
+      - uses: pnpm/action-setup@a8198c4bff370c8506180b035930dea56dbd5288
+        with:
+          version: 10.32.1
+      - uses: actions/setup-node@53b83947a5a98c8d113130e565377fae1a50d02f
+        with:
+          node-version: 22.12.0
+          cache: pnpm
+          cache-dependency-path: web/pnpm-lock.yaml
+      - uses: actions/setup-go@4b73464bb391d4059bd26b0524d20df3927bd417
+        with:
+          go-version: 1.25.5
+      - name: Install native test dependencies
+        run: sudo apt-get update -qq && sudo apt-get install -y --no-install-recommends gcc g++ postgresql-client-16
+      - name: Install locked frontend dependencies
+        run: pnpm --dir web install --frozen-lockfile --ignore-scripts
+      - name: Verify frontend, native PostgreSQL, SQLite and concurrency
+        run: ./scripts/verify-webot.sh
+      - name: Build and smoke-test Docker image
+        shell: bash
+        run: |
+          docker build -t webot:ci .
+          trap 'docker rm -f webot-ci >/dev/null 2>&1 || true' EXIT
+          docker run -d --name webot-ci webot:ci
+          for attempt in $(seq 1 90); do
+            state=$(docker inspect --format '{{.State.Status}} {{.State.Health.Status}}' webot-ci)
+            if [ "$state" = 'running healthy' ]; then exit 0; fi
+            case "$state" in 'exited '*|'dead '*|'running unhealthy') exit 1 ;; esac
+            sleep 1
+          done
+          exit 1
+      - name: Build this branch without publishing
+        env:
+          WEBOT_VERSION: ci-${{ github.run_number }}
+        run: ./scripts/build-webot.sh
+      - uses: actions/upload-artifact@bbbca2ddaa5d8feaa63e36b76fdaad77386f024f
+        with:
+          name: webot-linux-amd64
+          path: |
+            dist/webot_*.tar.gz
+            dist/BUILDINFO.txt
+            dist/SHA256SUMS
+          retention-days: 7

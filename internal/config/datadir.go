@@ -13,6 +13,9 @@ import (
 //	macOS:       ~/Library/Application Support/openilink-hub/
 //	root/service: /var/lib/openilink-hub/
 func DataDir() string {
+	if dir := os.Getenv("OIH_DATA_DIR"); dir != "" {
+		return dir
+	}
 	if os.Getuid() == 0 {
 		return "/var/lib/openilink-hub"
 	}

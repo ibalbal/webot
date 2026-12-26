@@ -1,32 +1,40 @@
 import { useEffect, useRef, useState } from "react";
-import { useNavigate, useLocation } from "react-router-dom";
+import { useNavigate, useLocation, Link } from "react-router-dom";
 import { Button } from "../components/ui/button";
 import { Input } from "../components/ui/input";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "../components/ui/card";
+import { Switch } from "../components/ui/switch";
 import { api } from "../lib/api";
 import { useConfirm } from "@/components/ui/confirm-dialog";
 import {
-  Link2,
-  Unlink,
   Trash2,
   Plus,
   Sun,
   Moon,
   Monitor,
-  ShieldCheck,
-  Github,
   Check,
   AlertCircle,
   Loader2,
   Smartphone,
   Fingerprint,
   Clock,
+  Users,
+  ArrowRight,
 } from "lucide-react";
 import { useTheme, type Theme } from "../lib/theme";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { Badge } from "../components/ui/badge";
 import { useUser } from "@/hooks/use-auth";
-import { useOAuthAccounts, useOAuthProviders, usePasskeys, useDeletePasskey, useRenamePasskey, useUnlinkOAuth, useUpdateUsername } from "@/hooks/use-settings";
+import {
+  usePasskeys,
+  useDeletePasskey,
+  useRenamePasskey,
+  useUpdateUsername,
+} from "@/hooks/use-settings";
+import { useRegistrationConfig, useSetRegistrationConfig } from "@/hooks/use-admin";
+import { AIConfigCard } from "@/components/ai-config-card";
+import { RouterConfigCard } from "@/components/router-config-card";
+import { useToast } from "@/hooks/use-toast";
 
 const THEME_OPTIONS = [
   { value: "light", label: "浅色", icon: Sun },
@@ -34,61 +42,48 @@ const THEME_OPTIONS = [
   { value: "system", label: "系统", icon: Monitor },
 ] as const;
 
-const providerLabels: Record<string, { label: string; icon: any }> = {
-  github: { label: "GitHub", icon: Github },
-  linuxdo: { label: "LinuxDo", icon: ShieldCheck },
-};
-
 export function SettingsPage() {
   const navigate = useNavigate();
   const location = useLocation();
   const { data: user, isLoading: userLoading } = useUser();
-  const { data: oauthAccounts = [], isError: oauthAccountsError } = useOAuthAccounts();
-  const { data: oauthProviders = [], isError: oauthProvidersError } = useOAuthProviders();
-  const unlinkOAuth = useUnlinkOAuth();
   const { theme, setTheme } = useTheme();
-  const { confirm, ConfirmDialog } = useConfirm();
 
-  const activeTab = location.pathname.split("/").pop() || "profile";
+  const isAdmin = user?.role === "admin" || user?.role === "superadmin";
+  const lastSegment = location.pathname.split("/").pop() || "profile";
+  const activeTab =
+    lastSegment === "ai" && isAdmin
+      ? "ai"
+      : lastSegment === "security"
+        ? "security"
+        : "profile";
 
-  const [oauthMsg, setOauthMsg] = useState("");
-
-  useEffect(() => {
-    const params = new URLSearchParams(window.location.search);
-    const bound = params.get("oauth_bound");
-    const error = params.get("oauth_error");
-    if (bound) setOauthMsg(`${providerLabels[bound]?.label || bound} 绑定成功`);
-    else if (error === "already_linked") setOauthMsg("该第三方账号已被其他用户绑定");
-    if (bound || error) {
-      window.history.replaceState({}, "", "/dashboard/settings/profile");
-    }
-  }, []);
-
-  if (userLoading && !user)
+  if (userLoading && !user) {
     return (
       <div className="flex h-64 items-center justify-center">
         <Loader2 className="h-8 w-8 animate-spin text-muted-foreground" />
       </div>
     );
+  }
 
   return (
     <div className="space-y-6">
-      {ConfirmDialog}
-      <div>
-        <h1 className="text-2xl font-bold tracking-tight">账号设置</h1>
-        <p className="text-sm text-muted-foreground mt-0.5">管理您的个人资料、安全选项和偏好。</p>
-      </div>
-
-      {oauthMsg ? (
-        <div
-          className={`flex items-center gap-3 p-4 rounded-xl border animate-in fade-in ${oauthMsg.includes("失败") ? "border-destructive/20 bg-destructive/5 text-destructive" : "border-primary/20 bg-primary/5 text-primary"}`}
-        >
-          <span className="text-sm font-medium flex-1">{oauthMsg}</span>
-          <Button variant="ghost" size="xs" onClick={() => setOauthMsg("")}>
-            关闭
-          </Button>
+      <div className="flex items-start justify-between gap-4 flex-wrap">
+        <div>
+          <h1 className="text-2xl font-bold tracking-tight">系统设置</h1>
+          <p className="text-sm text-muted-foreground mt-0.5">
+            管理个人资料、登录安全、全局 AI 模型服务与平台选项。
+          </p>
         </div>
-      ) : null}
+        {isAdmin && (
+          <Button variant="outline" size="sm" asChild>
+            <Link to="/dashboard/admin/users">
+              <Users className="h-3.5 w-3.5 mr-1.5" />
+              用户管理
+              <ArrowRight className="h-3.5 w-3.5 ml-1" />
+            </Link>
+          </Button>
+        )}
+      </div>
 
       <Tabs
         value={activeTab}
@@ -102,6 +97,11 @@ export function SettingsPage() {
           <TabsTrigger value="security" className="px-6">
             安全认证
           </TabsTrigger>
+          {isAdmin && (
+            <TabsTrigger value="ai" className="px-6">
+              AI 模型与系统
+            </TabsTrigger>
+          )}
         </TabsList>
 
         <TabsContent value="profile" className="m-0 space-y-6">
@@ -126,78 +126,7 @@ export function SettingsPage() {
               </div>
             </CardContent>
           </Card>
-          {oauthProvidersError || oauthAccountsError ? (
-            <Card className="border-destructive/20">
-              <CardContent className="p-4 text-sm text-destructive">第三方账号信息加载失败</CardContent>
-            </Card>
-          ) : oauthProviders.length > 0 ? (
-            <Card className="border-border/50">
-              <CardHeader>
-                <CardTitle>第三方绑定</CardTitle>
-              </CardHeader>
-              <CardContent className="space-y-3">
-                {oauthProviders.map((provider) => {
-                  const providerKey = provider.key || provider.name;
-                  const account = oauthAccounts.find((a) => a.provider === providerKey);
-                  const linked = !!account;
-                  const Icon = providerLabels[provider.name]?.icon || ShieldCheck;
-                  const label = providerLabels[provider.name]?.label || provider.display_name || provider.name;
-                  return (
-                    <div
-                      key={provider.name}
-                      className="flex items-center justify-between p-4 rounded-xl border bg-muted/10"
-                    >
-                      {" "}
-                      <div className="flex items-center gap-4">
-                        <div className="flex h-10 w-10 items-center justify-center rounded-full bg-background border shadow-sm">
-                          <Icon className="h-5 w-5" />
-                        </div>
-                        <div>
-                          <p className="text-sm font-bold uppercase">
-                            {label}
-                          </p>
-                          <p className="text-xs text-muted-foreground">
-                            {linked ? `已关联：${account.username}` : "未连接"}
-                          </p>
-                        </div>
-                      </div>{" "}
-                      {linked ? (
-                        <Button
-                          variant="ghost"
-                          size="sm"
-                          className="text-destructive"
-                          onClick={async () => {
-                            const ok = await confirm({
-                              title: "解绑确认",
-                              description: `确定要解绑 ${label}？`,
-                              confirmText: "解绑",
-                              variant: "destructive",
-                            });
-                            if (!ok) return;
-                            unlinkOAuth.mutate(providerKey, {
-                              onError: (e: any) => setOauthMsg(e.message),
-                            });
-                          }}
-                        >
-                          <Unlink className="h-3.5 w-3.5 mr-2" /> 解绑
-                        </Button>
-                      ) : (
-                        <Button
-                          variant="outline"
-                          size="sm"
-                          onClick={() =>
-                            (window.location.href = provider.type === "oidc" ? `/api/me/oidc/${provider.name}/bind` : `/api/me/linked-accounts/${provider.name}/bind`)
-                          }
-                        >
-                          <Link2 className="h-3.5 w-3.5 mr-2" /> 绑定
-                        </Button>
-                      )}
-                    </div>
-                  );
-                })}
-              </CardContent>
-            </Card>
-          ) : null}
+
           <Card className="border-border/50 max-w-2xl">
             <CardHeader>
               <CardTitle>界面外观</CardTitle>
@@ -209,10 +138,18 @@ export function SettingsPage() {
                     key={item.value}
                     variant="ghost"
                     onClick={() => setTheme(item.value as Theme)}
-                    className={`flex flex-col items-center gap-3 p-4 h-auto rounded-xl border transition-all ${theme === item.value ? "border-primary bg-primary/[0.03] ring-1 ring-primary" : "bg-muted/20 border-border/50"}`}
+                    className={`flex flex-col items-center gap-3 p-4 h-auto rounded-xl border transition-all ${
+                      theme === item.value
+                        ? "border-primary bg-primary/[0.03] ring-1 ring-primary"
+                        : "bg-muted/20 border-border/50"
+                    }`}
                   >
                     <div
-                      className={`h-10 w-10 flex items-center justify-center rounded-full ${theme === item.value ? "bg-primary text-primary-foreground shadow-md" : "bg-background text-muted-foreground border"}`}
+                      className={`h-10 w-10 flex items-center justify-center rounded-full ${
+                        theme === item.value
+                          ? "bg-primary text-primary-foreground shadow-md"
+                          : "bg-background text-muted-foreground border"
+                      }`}
                     >
                       <item.icon className="h-5 w-5" />
                     </div>
@@ -228,15 +165,69 @@ export function SettingsPage() {
           <PasskeySection />
           <ChangePasswordSection hasPassword={user?.has_password} />
         </TabsContent>
+
+        {isAdmin && (
+          <TabsContent value="ai" className="m-0 space-y-6">
+            <AIConfigCard />
+            <RouterConfigCard />
+            <RegistrationConfigCard />
+          </TabsContent>
+        )}
       </Tabs>
     </div>
   );
 }
 
+function RegistrationConfigCard() {
+  const { data: regConfig } = useRegistrationConfig();
+  const setRegMutation = useSetRegistrationConfig();
+  const { toast } = useToast();
+  const enabled = regConfig?.enabled !== "false";
+
+  return (
+    <Card className="border-border/50 bg-card/50">
+      <CardHeader>
+        <CardTitle className="text-base">用户注册控制</CardTitle>
+        <CardDescription>控制是否允许新用户通过扫码或密码自主注册控制台账号。</CardDescription>
+      </CardHeader>
+      <CardContent>
+        <div className="flex items-center justify-between p-3 rounded-xl bg-muted/20 border border-border/50">
+          <div>
+            <p className="text-sm font-medium">开放新用户注册</p>
+            <p className="text-xs text-muted-foreground">
+              关闭后仅已存在的用户可登录，管理员仍可在用户管理中维护账号。
+            </p>
+          </div>
+          <Switch
+            aria-label="开放新用户注册"
+            checked={enabled}
+            disabled={setRegMutation.isPending}
+            onCheckedChange={(checked) => {
+              setRegMutation.mutate(
+                { enabled: checked ? "true" : "false" },
+                {
+                  onSuccess: () => toast({ title: checked ? "已开放注册" : "已关闭注册" }),
+                  onError: (e: any) =>
+                    toast({ variant: "destructive", title: "保存失败", description: e.message }),
+                },
+              );
+            }}
+          />
+        </div>
+      </CardContent>
+    </Card>
+  );
+}
+
 const usernameRegex = /^[a-z0-9][a-z0-9_-]*[a-z0-9]$/;
 const reservedUsernames = new Set([
-  "admin", "administrator", "superadmin",
-  "root", "system", "api", "support",
+  "admin",
+  "administrator",
+  "superadmin",
+  "root",
+  "system",
+  "api",
+  "support",
 ]);
 
 function UsernameEditor({ username }: { username?: string }) {
@@ -276,13 +267,22 @@ function UsernameEditor({ username }: { username?: string }) {
       <div className="flex gap-2">
         <Input
           value={value}
-          onChange={(e) => { setValue(e.target.value.toLowerCase()); setError(""); setSuccess(""); }}
+          onChange={(e) => {
+            setValue(e.target.value.toLowerCase());
+            setError("");
+            setSuccess("");
+          }}
           className="font-mono"
           maxLength={32}
           placeholder="your-username"
         />
         {changed && (
-          <Button size="sm" className="shrink-0" onClick={handleSave} disabled={updateUsername.isPending}>
+          <Button
+            size="sm"
+            className="shrink-0"
+            onClick={handleSave}
+            disabled={updateUsername.isPending}
+          >
             {updateUsername.isPending ? <Loader2 className="h-4 w-4 animate-spin" /> : "保存"}
           </Button>
         )}
@@ -413,7 +413,10 @@ function ChangePasswordSection({ hasPassword }: { hasPassword?: boolean }) {
 
 const isXiaomiDevice = () => /xiaomi|redmi|miui|hyperos/i.test(navigator.userAgent);
 
-function PasskeyNameEditor({ passkey, onError }: {
+function PasskeyNameEditor({
+  passkey,
+  onError,
+}: {
   passkey: { id: string; name: string };
   onError: (msg: string) => void;
 }) {
@@ -433,10 +436,13 @@ function PasskeyNameEditor({ passkey, onError }: {
       setEditing(false);
       return;
     }
-    renamePasskey.mutate({ id: passkey.id, name: trimmed }, {
-      onSuccess: () => setEditing(false),
-      onError: (e: any) => onError(e.message || "重命名失败"),
-    });
+    renamePasskey.mutate(
+      { id: passkey.id, name: trimmed },
+      {
+        onSuccess: () => setEditing(false),
+        onError: (e: any) => onError(e.message || "重命名失败"),
+      },
+    );
   }
 
   if (editing) {
@@ -448,7 +454,10 @@ function PasskeyNameEditor({ passkey, onError }: {
         onBlur={save}
         onKeyDown={(e) => {
           if (e.key === "Enter") save();
-          if (e.key === "Escape") { setValue(passkey.name || "Passkey"); setEditing(false); }
+          if (e.key === "Escape") {
+            setValue(passkey.name || "Passkey");
+            setEditing(false);
+          }
         }}
         className="h-6 text-xs font-bold px-1.5 py-0 w-32 bg-muted/30"
         maxLength={50}
@@ -532,7 +541,13 @@ function PasskeySection() {
             使用生物识别（指纹、Face ID）或安全密钥进行登录，更安全、更快捷。
           </CardDescription>
         </div>
-        <Button size="sm" onClick={handleAdd} disabled={adding || !supportsPasskey} className="h-9" title={supportsPasskey ? undefined : "需要 HTTPS 安全连接才能使用通行密钥"}>
+        <Button
+          size="sm"
+          onClick={handleAdd}
+          disabled={adding || !supportsPasskey}
+          className="h-9"
+          title={supportsPasskey ? undefined : "需要 HTTPS 安全连接才能使用通行密钥"}
+        >
           {adding ? (
             <Loader2 className="mr-2 h-4 w-4 animate-spin" />
           ) : (
@@ -567,16 +582,26 @@ function PasskeySection() {
               小米 / 红米设备请先确认以下设置
             </p>
             <ol className="list-decimal ml-4 space-y-1.5 leading-relaxed">
-              <li>打开 <b>设置 &gt; 指纹、面部与密码 &gt; 智能密码管理</b>，<b>关闭</b>"自动填充密码与通行密钥"</li>
-              <li>打开 <b>设置 &gt; 更多设置 &gt; 语言与输入法 &gt; 密码与账号</b>，将"首选服务"设为 <b>Google</b> 或 <b>小米智能密码管理</b></li>
+              <li>
+                打开 <b>设置 &gt; 指纹、面部与密码 &gt; 智能密码管理</b>，<b>关闭</b>
+                "自动填充密码与通行密钥"
+              </li>
+              <li>
+                打开 <b>设置 &gt; 更多设置 &gt; 语言与输入法 &gt; 密码与账号</b>，将"首选服务"设为{" "}
+                <b>Google</b> 或 <b>小米智能密码管理</b>
+              </li>
               <li>确保 Google Play 服务已更新到最新版本</li>
             </ol>
-            <p className="text-[10px] text-muted-foreground">设置完成后，点击下方按钮继续注册。如果注册后无法登录，请检查密码管理器中是否有保存的通行密钥。</p>
             <div className="flex gap-2 pt-1">
               <Button size="sm" className="h-7 text-xs" onClick={handleAdd}>
                 已确认，继续注册
               </Button>
-              <Button size="sm" variant="ghost" className="h-7 text-xs" onClick={() => setShowXiaomiGuide(false)}>
+              <Button
+                size="sm"
+                variant="ghost"
+                className="h-7 text-xs"
+                onClick={() => setShowXiaomiGuide(false)}
+              >
                 取消
               </Button>
             </div>
@@ -600,10 +625,7 @@ function PasskeySection() {
                     <Smartphone className="h-5 w-5" />
                   </div>
                   <div>
-                    <PasskeyNameEditor
-                      passkey={pk}
-                      onError={(msg) => setError(msg)}
-                    />
+                    <PasskeyNameEditor passkey={pk} onError={(msg) => setError(msg)} />
                     <p className="text-[10px] text-muted-foreground flex items-center gap-1.5 uppercase font-medium">
                       <Clock className="h-2.5 w-2.5" />{" "}
                       {new Date(pk.created_at * 1000).toLocaleDateString()} 绑定

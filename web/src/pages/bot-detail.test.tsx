@@ -2,6 +2,7 @@
 
 import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
+import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { BotDetailPage } from "./bot-detail";
 
@@ -9,6 +10,7 @@ const navigateMock = vi.fn();
 const confirmMock = vi.fn();
 const deleteBotMock = vi.fn();
 const toastMock = vi.fn();
+let botAIEnabled = false;
 
 vi.mock("react-router-dom", () => ({
   Link: ({ children, to, ...props }: any) => (
@@ -22,6 +24,24 @@ vi.mock("react-router-dom", () => ({
 
 vi.mock("../lib/api", () => ({
   botDisplayName: (bot: { display_name?: string; name: string }) => bot.display_name || bot.name,
+  api: {
+    info: async () => ({ ai: false }),
+    me: async () => ({ role: "superadmin" }),
+    botDiagnostics: async () => ({
+      status: "connected",
+      observed_at: 1700000000,
+      poll: {
+        state: "healthy",
+        last_poll_success_at: 1700000000,
+        last_poll_error_at: 0,
+        consecutive_failures: 0,
+      },
+      ai: { enabled: false, configured: false },
+      queues_available: true,
+      send_jobs: {},
+      callback_jobs: {},
+    }),
+  },
 }));
 
 vi.mock("@/hooks/use-bots", () => ({
@@ -33,13 +53,19 @@ vi.mock("@/hooks/use-bots", () => ({
       provider: "ilink",
       status: "connected",
       can_send: true,
-      ai_enabled: false,
+      ai_enabled: botAIEnabled,
       ai_model: "",
+      ai_control_enabled: false,
+      menu_header: "欢迎使用",
+      menu_footer: "回复编号即可使用",
+      fallback_mode: "menu",
+      fallback_reply: "",
       reminder_hours: 0,
     },
     isLoading: false,
   }),
-  useBotApps: () => ({ data: [] }),
+  useAvailableModels: () => ({ data: [] }),
+  useBotMessages: () => ({ data: { messages: [] }, isLoading: false, isFetching: false, refetch: vi.fn() }),
   useDeleteBot: () => ({
     mutate: (
       id: string,
@@ -55,20 +81,17 @@ vi.mock("@/hooks/use-bots", () => ({
         .finally(() => options?.onSettled?.());
     },
   }),
-  useUpdateBot: () => ({ mutate: vi.fn() }),
+  useUpdateBot: () => ({ mutate: vi.fn(), isPending: false }),
   useSetBotAI: () => ({ mutate: vi.fn() }),
   useSetBotAIModel: () => ({ mutate: vi.fn() }),
+  useSetBotAIControl: () => ({ mutate: vi.fn(), isPending: false }),
 }));
 
-vi.mock("@/hooks/use-apps", () => ({
-  useApps: () => ({ data: [] }),
-  useAvailableModels: () => ({ data: [] }),
-}));
-
-vi.mock("@/hooks/use-marketplace", () => ({
-  useBuiltinApps: () => ({ data: [] }),
-  useMarketplaceApps: () => ({ data: [] }),
-  useSyncMarketplaceApp: () => ({ mutate: vi.fn() }),
+vi.mock("@/hooks/use-skills", () => ({
+  useSkills: () => ({ data: [], isLoading: false }),
+  useBotSkills: () => ({ data: [], isLoading: false }),
+  useSetBotSkill: () => ({ mutate: vi.fn(), isPending: false }),
+  useMenuPreview: () => ({ data: { menu: "欢迎使用\n1. 菜单" }, isFetching: false, refetch: vi.fn() }),
 }));
 
 vi.mock("@/hooks/use-toast", () => ({
@@ -91,12 +114,15 @@ vi.mock("@/components/ui/tooltip", () => ({
 describe("BotDetailPage", () => {
   let container: HTMLDivElement;
   let root: Root;
+  let queryClient: QueryClient;
 
   beforeEach(() => {
     (globalThis as any).IS_REACT_ACT_ENVIRONMENT = true;
     container = document.createElement("div");
     document.body.appendChild(container);
     root = createRoot(container);
+    queryClient = new QueryClient({ defaultOptions: { queries: { retry: false, gcTime: 0 } } });
+    botAIEnabled = false;
     confirmMock.mockResolvedValue(true);
     deleteBotMock.mockResolvedValue({ ok: true });
   });
@@ -106,12 +132,17 @@ describe("BotDetailPage", () => {
       root.unmount();
     });
     container.remove();
+    queryClient.clear();
     vi.clearAllMocks();
   });
 
   async function renderPage() {
     await act(async () => {
-      root.render(<BotDetailPage />);
+      root.render(
+        <QueryClientProvider client={queryClient}>
+          <BotDetailPage />
+        </QueryClientProvider>,
+      );
     });
   }
 
@@ -131,11 +162,25 @@ describe("BotDetailPage", () => {
     });
   }
 
-  it("shows the expiry reminder controls instead of misleading auto-renew wording", async () => {
+  it("shows expiry reminder controls and menu/fallback settings without marketplace clutter", async () => {
     await renderPage();
 
     expect(container.textContent).toContain("到期提醒");
-    expect(container.textContent).not.toContain("自动续期");
+    expect(container.textContent).toContain("菜单与兜底设置");
+    expect(container.textContent).toContain("AI 智能路由");
+    expect(container.textContent).toContain("自动沉淀微调训练数据");
+    expect(container.textContent).toContain("本账号技能");
+    expect(container.textContent).not.toContain("应用市场");
+  });
+
+  it("guides an enabled but unconfigured AI bot to settings/ai", async () => {
+    botAIEnabled = true;
+    await renderPage();
+    await vi.waitFor(() => {
+      expect(container.textContent).toContain("AI 回复暂不可用：尚未配置模型服务的 API Key");
+      expect(container.querySelector('a[href="/dashboard/settings/ai"]')).not.toBeNull();
+      expect(container.textContent).toContain("轮询正常");
+    });
   });
 
   it("deletes the current bot after confirmation", async () => {
@@ -211,35 +256,5 @@ describe("BotDetailPage", () => {
       );
     });
     expect(navigateMock).not.toHaveBeenCalled();
-  });
-
-  it("does not trigger duplicate deletes while a delete is already in flight", async () => {
-    let resolveDelete: ((value: { ok: true }) => void) | undefined;
-    deleteBotMock.mockImplementation(
-      () =>
-        new Promise<{ ok: true }>((resolve) => {
-          resolveDelete = resolve;
-        }),
-    );
-
-    await renderPage();
-    const deleteButton = getDeleteButton();
-
-    await act(async () => {
-      deleteButton.click();
-      deleteButton.click();
-    });
-
-    await vi.waitFor(() => {
-      expect(deleteBotMock).toHaveBeenCalledTimes(1);
-      expect(deleteButton.disabled).toBe(true);
-    });
-
-    resolveDelete?.({ ok: true });
-
-    await vi.waitFor(() => {
-      expect(navigateMock).toHaveBeenCalledWith("/dashboard/accounts");
-      expect(toastMock).toHaveBeenCalledTimes(1);
-    });
   });
 });

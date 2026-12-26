@@ -6,12 +6,14 @@ import (
 	"log/slog"
 
 	"github.com/openilink/openilink-hub/internal/store"
+	"github.com/openilink/openilink-hub/internal/store/sendjobsql"
 	_ "modernc.org/sqlite"
 )
 
 // DB implements store.Store for SQLite.
 type DB struct {
 	*sql.DB
+	*sendjobsql.Repository
 	clock store.Clock
 }
 
@@ -49,7 +51,7 @@ func Open(dsn string) (*DB, error) {
 	}
 
 	slog.Info("SQLite connected")
-	return &DB{DB: db, clock: store.RealClock{}}, nil
+	return &DB{DB: db, Repository: sendjobsql.New(db, false), clock: store.RealClock{}}, nil
 }
 
 // SetClock replaces the clock used by time-sensitive queries (e.g. reminders).

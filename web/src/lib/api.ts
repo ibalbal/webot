@@ -1,3 +1,7 @@
+import type { BotDiagnostics } from "./bot-diagnostics";
+
+export type FallbackMode = "ai_router" | "menu" | "ai" | "reply" | "silent";
+
 export interface Bot {
   id: string;
   name: string;
@@ -8,6 +12,11 @@ export interface Bot {
   send_disabled_reason?: string;
   ai_enabled: boolean;
   ai_model: string;
+  ai_control_enabled?: boolean;
+  menu_header?: string;
+  menu_footer?: string;
+  fallback_mode?: FallbackMode | string;
+  fallback_reply?: string;
   msg_count: number;
   reminder_hours: number;
   last_msg_at?: number;
@@ -16,11 +25,92 @@ export interface Bot {
   extra?: Record<string, any>;
 }
 
+export interface OverviewStats {
+  bots_total: number;
+  bots_online: number;
+  skills_enabled: number;
+  customers_total: number;
+  customers_vip: number;
+  today_calls: number;
+  today_denied: number;
+}
+
+export type SendJobStatus = "queued" | "preparing" | "sending" | "accepted" | "failed" | "unknown";
+export interface SendJob {
+  id: string;
+  installation_id?: string;
+  bot_id?: string;
+  status: SendJobStatus;
+  attempts: number;
+  http_status: number;
+  result: { error?: string; client_id?: string; trace_id?: string; history_saved?: boolean };
+  created_at: number;
+  updated_at: number;
+  available_at: number;
+  expires_at: number;
+}
+
 export function botDisplayName(bot: Pick<Bot, "display_name" | "name">): string {
   return bot.display_name || bot.name;
 }
 
-async function request<T>(url: string, options?: RequestInit): Promise<T> {
+export interface AIConfigInput {
+  base_url?: string;
+  api_key?: string;
+  model?: string;
+  system_prompt?: string;
+  max_history?: string;
+  hide_thinking?: string;
+  strip_markdown?: string;
+  available_models?: string;
+  custom_headers?: string;
+}
+
+export interface AIConnectionTest {
+  ok: boolean;
+  category:
+    | "success"
+    | "authentication"
+    | "model"
+    | "timeout"
+    | "network"
+    | "upstream"
+    | "response";
+  message: string;
+  elapsed_ms: number;
+}
+
+export interface RouterConfig {
+  enabled: boolean;
+  configured: boolean;
+  base_url: string;
+  api_key: string;
+  has_api_key: boolean;
+  model: string;
+  timeout_ms: number;
+  system_prompt: string;
+}
+
+export interface RouterConfigInput {
+  enabled?: boolean;
+  base_url?: string;
+  api_key?: string;
+  model?: string;
+  timeout_ms?: number;
+  system_prompt?: string;
+}
+
+export interface BotUpdateInput {
+  name?: string;
+  display_name?: string;
+  reminder_hours?: number;
+  menu_header?: string;
+  menu_footer?: string;
+  fallback_mode?: string;
+  fallback_reply?: string;
+}
+
+export async function request<T>(url: string, options?: RequestInit): Promise<T> {
   const res = await fetch(url, {
     credentials: "same-origin",
     headers: { "Content-Type": "application/json", ...options?.headers },
@@ -52,12 +142,6 @@ export const api = {
   login: (username: string, password: string) =>
     request("/api/auth/login", { method: "POST", body: JSON.stringify({ username, password }) }),
   logout: () => request("/api/auth/logout", { method: "POST" }),
-  oauthProviders: () =>
-    request<{ providers: any[] }>("/api/auth/oauth/providers").then((data) => ({
-      providers: (data.providers || []).map((p: any) =>
-        typeof p === "string" ? { name: p, display_name: p, type: "oauth" } : p,
-      ) as Array<{ name: string; display_name: string; type: string; key?: string }>,
-    })),
   me: () =>
     request<{
       id: string;
@@ -67,9 +151,11 @@ export const api = {
       email?: string;
       has_password: boolean;
       has_passkey: boolean;
-      has_oauth: boolean;
     }>("/api/me"),
   info: () => request<{ ai: boolean; registration_enabled: boolean; version: string }>("/api/info"),
+
+  // Overview
+  overviewStats: () => request<OverviewStats>("/api/overview/stats"),
 
   // Passkeys
   listPasskeys: () => request<any[]>("/api/me/passkeys"),
@@ -97,54 +183,42 @@ export const api = {
 
   // Bots
   listBots: () => request<Bot[]>("/api/bots"),
+  botDiagnostics: (botId: string) =>
+    request<BotDiagnostics>(`/api/bots/${encodeURIComponent(botId)}/diagnostics`),
+  listSendJobs: (botId: string, status = "", cursor = "") => {
+    const query = new URLSearchParams({ limit: "25" });
+    if (status) query.set("status", status);
+    if (cursor) query.set("cursor", cursor);
+    return request<{ items: SendJob[]; next_cursor: string }>(
+      `/api/bots/${encodeURIComponent(botId)}/send-jobs?${query}`,
+    );
+  },
   bindStart: () =>
     request<{ session_id: string; qr_url: string }>("/api/bots/bind/start", { method: "POST" }),
-  reconnectBot: (id: string) => request(`/api/bots/${id}/reconnect`, { method: "POST" }),
-  deleteBot: (id: string) => request(`/api/bots/${id}`, { method: "DELETE" }),
-  listBotApps: (botId: string) => request<any[]>(`/api/bots/${botId}/apps`),
-  listTraces: (botId: string, limit = 50) =>
-    request<import("./trace-utils").TraceSpan[]>(`/api/bots/${botId}/traces?limit=${limit}`),
-  getTrace: (botId: string, traceId: string) =>
-    request<import("./trace-utils").TraceSpan[]>(`/api/bots/${botId}/traces/${traceId}`),
-  updateBot: (
-    id: string,
-    data: { name?: string; display_name?: string; reminder_hours?: number },
-  ) => request(`/api/bots/${id}`, { method: "PUT", body: JSON.stringify(data) }),
+  reconnectBot: (id: string) =>
+    request(`/api/bots/${encodeURIComponent(id)}/reconnect`, { method: "POST" }),
+  deleteBot: (id: string) =>
+    request(`/api/bots/${encodeURIComponent(id)}`, { method: "DELETE" }),
+  updateBot: (id: string, data: BotUpdateInput) =>
+    request(`/api/bots/${encodeURIComponent(id)}`, {
+      method: "PUT",
+      body: JSON.stringify(data),
+    }),
   setBotAI: (botId: string, enabled: boolean) =>
-    request(`/api/bots/${botId}/ai`, {
+    request(`/api/bots/${encodeURIComponent(botId)}/ai`, {
       method: "PUT",
       body: JSON.stringify({ enabled }),
     }),
   setBotAIModel: (botId: string, model: string) =>
-    request(`/api/bots/${botId}/ai_model`, {
+    request(`/api/bots/${encodeURIComponent(botId)}/ai_model`, {
       method: "PUT",
       body: JSON.stringify({ model }),
     }),
-  botContacts: (id: string) => request<any[]>(`/api/bots/${id}/contacts`),
-
-  // Channels (under bots)
-  listChannels: (botId: string) => request<any[]>(`/api/bots/${botId}/channels`),
-  createChannel: (botId: string, name: string, handle?: string) =>
-    request(`/api/bots/${botId}/channels`, {
-      method: "POST",
-      body: JSON.stringify({ name, handle: handle || "" }),
+  setBotAIControl: (botId: string, enabled: boolean) =>
+    request<{ ok: boolean }>(`/api/bots/${encodeURIComponent(botId)}/ai-control`, {
+      method: "PUT",
+      body: JSON.stringify({ enabled }),
     }),
-  updateChannel: (botId: string, id: string, data: any) =>
-    request(`/api/bots/${botId}/channels/${id}`, { method: "PUT", body: JSON.stringify(data) }),
-  deleteChannel: (botId: string, id: string) =>
-    request(`/api/bots/${botId}/channels/${id}`, { method: "DELETE" }),
-  rotateKey: (botId: string, id: string) =>
-    request<{ api_key: string }>(`/api/bots/${botId}/channels/${id}/rotate_key`, {
-      method: "POST",
-    }),
-
-  // OAuth accounts
-  oauthAccounts: () => request<any[]>("/api/me/linked-accounts"),
-  unlinkOAuth: (provider: string) =>
-    request(`/api/me/linked-accounts/${provider}`, { method: "DELETE" }),
-
-  // Stats
-  stats: () => request<any>("/api/bots/stats"),
 
   // Messages (under bots)
   messages: (botId: string, limit = 30, cursor?: string) =>
@@ -154,145 +228,63 @@ export const api = {
       has_more: boolean;
       can_send?: boolean;
       send_disabled_reason?: string;
-    }>(`/api/bots/${botId}/messages?limit=${limit}${cursor ? "&cursor=" + cursor : ""}`),
+    }>(
+      `/api/bots/${encodeURIComponent(botId)}/messages?limit=${limit}${cursor ? "&cursor=" + encodeURIComponent(cursor) : ""}`,
+    ),
   sendMessage: (botId: string, data: any) =>
-    request(`/api/bots/${botId}/send`, { method: "POST", body: JSON.stringify(data) }),
-
-  // Admin: system config
-  getOAuthConfig: () => request<Record<string, any>>("/api/admin/config/oauth"),
-  setOAuthConfig: (provider: string, data: { client_id: string; client_secret: string }) =>
-    request(`/api/admin/config/oauth/${provider}`, { method: "PUT", body: JSON.stringify(data) }),
-  deleteOAuthConfig: (provider: string) =>
-    request(`/api/admin/config/oauth/${provider}`, { method: "DELETE" }),
-
-  // Admin: OIDC config
-  getOIDCConfig: () => request<any[]>("/api/admin/config/oidc"),
-  setOIDCConfig: (
-    slug: string,
-    data: {
-      display_name: string;
-      issuer_url: string;
-      client_id: string;
-      client_secret: string;
-      scopes?: string;
-    },
-  ) => request(`/api/admin/config/oidc/${slug}`, { method: "PUT", body: JSON.stringify(data) }),
-  deleteOIDCConfig: (slug: string) =>
-    request(`/api/admin/config/oidc/${slug}`, { method: "DELETE" }),
+    request(`/api/bots/${encodeURIComponent(botId)}/send`, {
+      method: "POST",
+      body: JSON.stringify(data),
+    }),
 
   // Public: available models list (all authenticated users)
   getAvailableModels: () => request<string[]>("/api/config/ai/available_models"),
 
   // Admin: AI config
   getAIConfig: () => request<any>("/api/admin/config/ai"),
-  setAIConfig: (data: {
-    base_url?: string;
-    api_key?: string;
-    model?: string;
-    system_prompt?: string;
-    max_history?: string;
-    hide_thinking?: string;
-    strip_markdown?: string;
-    available_models?: string;
-  }) => request("/api/admin/config/ai", { method: "PUT", body: JSON.stringify(data) }),
-  deleteAIConfig: () => request("/api/admin/config/ai", { method: "DELETE" }),
-
-  // Apps
-  importMCP: (data: { url: string; headers?: Record<string, string> }) =>
-    request<{
-      server_name?: string;
-      server_version?: string;
-      tools: Array<{ name: string; description: string; command?: string; parameters?: any }>;
-      truncated?: boolean;
-    }>("/api/apps/import-mcp", { method: "POST", body: JSON.stringify(data) }),
-  createApp: (data: any) =>
-    request<any>("/api/apps", { method: "POST", body: JSON.stringify(data) }),
-  listApps: (opts?: { listing?: string }) =>
-    request<any[]>(`/api/apps${opts?.listing ? `?listing=${opts.listing}` : ""}`),
-  getApp: (id: string) => request<any>(`/api/apps/${id}`),
-  updateApp: (id: string, data: any) =>
-    request<any>(`/api/apps/${id}`, { method: "PUT", body: JSON.stringify(data) }),
-  verifyAppUrl: (appId: string) =>
-    request<any>(`/api/apps/${appId}/verify-url`, { method: "POST" }),
-  deleteApp: (id: string) => request(`/api/apps/${id}`, { method: "DELETE" }),
-
-  // Admin: Apps
-  adminListApps: () => request<any[]>("/api/admin/apps"),
-  setAppListing: (id: string, listing: string) =>
-    request(`/api/admin/apps/${id}/listing`, { method: "PUT", body: JSON.stringify({ listing }) }),
-
-  // App Installations
-  installApp: (appId: string, data: any) =>
-    request<any>(`/api/apps/${appId}/install`, { method: "POST", body: JSON.stringify(data) }),
-  listInstallations: (appId: string) => request<any[]>(`/api/apps/${appId}/installations`),
-  getInstallation: (appId: string, iid: string) =>
-    request<any>(`/api/apps/${appId}/installations/${iid}`),
-  updateInstallation: (appId: string, iid: string, data: any) =>
-    request<any>(`/api/apps/${appId}/installations/${iid}`, {
-      method: "PUT",
+  setAIConfig: (data: AIConfigInput) =>
+    request("/api/admin/config/ai", { method: "PUT", body: JSON.stringify(data) }),
+  testAIConfig: (data: AIConfigInput) =>
+    request<AIConnectionTest>("/api/admin/config/ai/test", {
+      method: "POST",
       body: JSON.stringify(data),
     }),
-  deleteInstallation: (appId: string, iid: string) =>
-    request(`/api/apps/${appId}/installations/${iid}`, { method: "DELETE" }),
-  regenerateToken: (appId: string, iid: string) =>
-    request<any>(`/api/apps/${appId}/installations/${iid}/regenerate-token`, { method: "POST" }),
-  listEventLogs: (appId: string, iid: string, limit = 50) =>
-    request<any[]>(`/api/apps/${appId}/installations/${iid}/event-logs?limit=${limit}`),
-  listApiLogs: (appId: string, iid: string, limit = 50) =>
-    request<any[]>(`/api/apps/${appId}/installations/${iid}/api-logs?limit=${limit}`),
+  deleteAIConfig: () => request("/api/admin/config/ai", { method: "DELETE" }),
 
-  // Listing
-  requestListing: (appId: string) =>
-    request(`/api/apps/${appId}/request-listing`, { method: "POST" }),
-  reviewListing: (appId: string, approve: boolean, reason?: string) =>
-    request(`/api/admin/apps/${appId}/review-listing`, {
-      method: "PUT",
-      body: JSON.stringify({ approve, reason: reason || "" }),
+  // Admin: AI Intent Router config
+  getRouterConfig: () => request<RouterConfig>("/api/admin/config/router"),
+  setRouterConfig: (data: RouterConfigInput) =>
+    request("/api/admin/config/router", { method: "PUT", body: JSON.stringify(data) }),
+  testRouterConfig: (data: RouterConfigInput) =>
+    request<AIConnectionTest>("/api/admin/config/router/test", {
+      method: "POST",
+      body: JSON.stringify(data),
     }),
-  listAppReviews: (appId: string) => request<any[]>(`/api/apps/${appId}/reviews`),
-
-  // Webhook logs
-  webhookLogs: (botId: string, channelId?: string, limit = 50) =>
-    request<any[]>(
-      `/api/bots/${botId}/webhook-logs?limit=${limit}${channelId ? "&channel_id=" + channelId : ""}`,
-    ),
-
-  // Marketplace
-  getMarketplaceApps: () => request<any[]>("/api/marketplace"),
-  getBuiltinApps: () => request<any[]>("/api/marketplace/builtin"),
-  syncMarketplaceApp: (slug: string) =>
-    request<any>(`/api/marketplace/sync/${slug}`, { method: "POST" }),
-
-  // Registry admin
-  getRegistries: () => request<any[]>("/api/admin/registries"),
-  createRegistry: (data: { name: string; url: string }) =>
-    request<any>("/api/admin/registries", { method: "POST", body: JSON.stringify(data) }),
-  updateRegistry: (id: string, data: { enabled: boolean }) =>
-    request<any>(`/api/admin/registries/${id}`, { method: "PUT", body: JSON.stringify(data) }),
-  deleteRegistry: (id: string) => request<any>(`/api/admin/registries/${id}`, { method: "DELETE" }),
-
-  // Registry config
-  getRegistryConfig: () => request<any>("/api/admin/config/registry"),
-  setRegistryConfig: (data: { enabled: string }) =>
-    request<any>("/api/admin/config/registry", { method: "PUT", body: JSON.stringify(data) }),
+  deleteRouterConfig: () => request("/api/admin/config/router", { method: "DELETE" }),
 
   // Registration config
   getRegistrationConfig: () => request<{ enabled: string }>("/api/admin/config/registration"),
   setRegistrationConfig: (data: { enabled: string }) =>
     request<any>("/api/admin/config/registration", { method: "PUT", body: JSON.stringify(data) }),
 
-  // Admin: Dashboard
-  adminStats: () => request<any>("/api/admin/stats"),
-
   // Admin: Users
   listUsers: () => request<any[]>("/api/admin/users"),
   createUser: (data: { username: string; password: string; role?: string }) =>
     request("/api/admin/users", { method: "POST", body: JSON.stringify(data) }),
   updateUserRole: (id: string, role: string) =>
-    request(`/api/admin/users/${id}/role`, { method: "PUT", body: JSON.stringify({ role }) }),
+    request(`/api/admin/users/${encodeURIComponent(id)}/role`, {
+      method: "PUT",
+      body: JSON.stringify({ role }),
+    }),
   updateUserStatus: (id: string, status: string) =>
-    request(`/api/admin/users/${id}/status`, { method: "PUT", body: JSON.stringify({ status }) }),
+    request(`/api/admin/users/${encodeURIComponent(id)}/status`, {
+      method: "PUT",
+      body: JSON.stringify({ status }),
+    }),
   resetUserPassword: (id: string) =>
-    request<{ password: string }>(`/api/admin/users/${id}/password`, { method: "PUT" }),
-  deleteUser: (id: string) => request(`/api/admin/users/${id}`, { method: "DELETE" }),
+    request<{ password: string }>(`/api/admin/users/${encodeURIComponent(id)}/password`, {
+      method: "PUT",
+    }),
+  deleteUser: (id: string) =>
+    request(`/api/admin/users/${encodeURIComponent(id)}`, { method: "DELETE" }),
 };

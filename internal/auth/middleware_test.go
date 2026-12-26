@@ -3,7 +3,6 @@ package auth
 import (
 	"net/http"
 	"net/http/httptest"
-	"os"
 	"testing"
 )
 
@@ -41,10 +40,6 @@ func TestMiddlewareRejectsInvalidToken(t *testing.T) {
 }
 
 func TestMiddlewareAcceptsValidSession(t *testing.T) {
-	dsn := os.Getenv("DATABASE_URL")
-	if dsn == "" {
-		t.Skip("DATABASE_URL not set")
-	}
 	db := testDB(t)
 
 	user, _ := db.CreateUser("test_mw_user", "MW User")

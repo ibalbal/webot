@@ -128,9 +128,8 @@ func (db *DB) UpdateUserUsername(id, username string) error {
 }
 
 func (db *DB) DeleteUser(id string) error {
-	db.Exec("DELETE FROM oauth_accounts WHERE user_id = ?", id)
-	db.Exec("DELETE FROM sessions WHERE user_id = ?", id)
-	db.Exec("DELETE FROM credentials WHERE user_id = ?", id)
+	_, _ = db.Exec("DELETE FROM sessions WHERE user_id = ?", id)
+	_, _ = db.Exec("DELETE FROM credentials WHERE user_id = ?", id)
 	_, err := db.Exec("DELETE FROM users WHERE id = ?", id)
 	return err
 }

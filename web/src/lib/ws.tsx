@@ -3,14 +3,12 @@ import { useQueryClient } from "@tanstack/react-query";
 import { queryKeys } from "./query-keys";
 
 // Event types matching backend push.Event* constants.
-const EventTraceCompleted = "trace_completed";
 const EventMessageNew = "message_new";
-const EventWebhookLog = "webhook_log";
 const EventBotStatus = "bot_status";
 
 interface PushEnvelope {
   type: string;
-  data?: { bot_id?: string; trace_id?: string };
+  data?: { bot_id?: string };
 }
 
 type Listener = (env: PushEnvelope) => void;
@@ -36,7 +34,6 @@ class PushClient {
       this.everConnected = true;
       this.failCount = 0;
       this.reconnectDelay = 1000;
-      // Re-subscribe to all active subscriptions.
       const botIDs = [...this.subs.keys()];
       if (botIDs.length > 0) {
         this.trySend({ type: "subscribe", data: { bot_ids: botIDs } });
@@ -47,20 +44,19 @@ class PushClient {
       try {
         const env: PushEnvelope = JSON.parse(e.data);
         this.listeners.forEach((fn) => fn(env));
-      } catch { /* ignore malformed */ }
+      } catch {
+        /* ignore malformed */
+      }
     };
 
     ws.onclose = () => {
       this.ws = null;
       if (this.closed) return;
       if (this.everConnected) {
-        // Was connected before — always reconnect (server restart, etc.)
         this.scheduleReconnect();
       } else if (++this.failCount < 3) {
-        // Never connected — retry a few times for transient failures.
         this.scheduleReconnect();
       }
-      // After 3 consecutive pre-open failures, stop (likely 401/auth).
     };
 
     ws.onerror = () => {
@@ -100,11 +96,17 @@ class PushClient {
       if (this.ws?.readyState === WebSocket.OPEN) {
         this.ws.send(JSON.stringify(msg));
       }
-    } catch { /* socket closed between check and send */ }
+    } catch {
+      /* socket closed between check and send */
+    }
   }
 
-  addListener(fn: Listener) { this.listeners.add(fn); }
-  removeListener(fn: Listener) { this.listeners.delete(fn); }
+  addListener(fn: Listener) {
+    this.listeners.add(fn);
+  }
+  removeListener(fn: Listener) {
+    this.listeners.delete(fn);
+  }
 
   close() {
     this.closed = true;
@@ -120,30 +122,21 @@ export function PushProvider({ children }: { children: ReactNode }) {
   const qc = useQueryClient();
 
   useEffect(() => {
-    // Create a fresh client each mount to handle React StrictMode double-mount.
     const c = new PushClient();
     setClient(c);
     c.connect();
 
-    // Global listener that invalidates React Query caches.
     const handler: Listener = (env) => {
       const botID = env.data?.bot_id;
       if (!botID) return;
 
       switch (env.type) {
-        case EventTraceCompleted:
-          qc.invalidateQueries({ queryKey: ["bots", botID, "traces"] });
-          break;
         case EventMessageNew:
           qc.invalidateQueries({ queryKey: ["bots", botID, "messages"] });
-          // Webhook logs are also generated during message processing.
-          qc.invalidateQueries({ queryKey: ["bots", botID, "webhook-logs"] });
-          break;
-        case EventWebhookLog:
-          qc.invalidateQueries({ queryKey: ["bots", botID, "webhook-logs"] });
           break;
         case EventBotStatus:
           qc.invalidateQueries({ queryKey: queryKeys.bots.all() });
+          qc.invalidateQueries({ queryKey: queryKeys.overviewStats() });
           break;
       }
     };
@@ -156,11 +149,7 @@ export function PushProvider({ children }: { children: ReactNode }) {
     };
   }, [qc]);
 
-  return (
-    <PushContext.Provider value={client}>
-      {children}
-    </PushContext.Provider>
-  );
+  return <PushContext.Provider value={client}>{children}</PushContext.Provider>;
 }
 
 /** Subscribe to push events for a bot. Automatically manages ref counting. */

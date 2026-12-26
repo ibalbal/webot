@@ -29,6 +29,8 @@ docs/plans/
 # Environment
 .env
 .env.*
+!.env.docker.example
+/data/
 
 # Runner config (contains app tokens)
 runner.yaml
@@ -37,3 +39,7 @@ runner.yaml
 dist/
 .worktrees/
 .claude/worktrees/
+
+# Local deployment state and private backups
+/.deploy/
+/.deploy.lock/

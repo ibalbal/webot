@@ -11,19 +11,15 @@ import (
 	"time"
 
 	"github.com/openilink/openilink-hub/internal/store"
-	"github.com/openilink/openilink-hub/internal/store/postgres"
 )
 
 // mockMessageStore implements store.MessageStore for testing.
 type mockMessageStore struct{}
 
-func (m *mockMessageStore) ListChannelMessages(channelID, sender string, limit int) ([]store.Message, error) {
-	return nil, nil
-}
 func (m *mockMessageStore) SaveMessage(_ *store.Message) (store.SaveResult, error) {
 	return store.SaveResult{}, nil
 }
-func (m *mockMessageStore) GetMessage(_ int64) (*store.Message, error)     { return nil, nil }
+func (m *mockMessageStore) GetMessage(_ int64) (*store.Message, error) { return nil, nil }
 func (m *mockMessageStore) ListMessages(_ string, _ int, _ int64) ([]store.Message, error) {
 	return nil, nil
 }
@@ -33,12 +29,15 @@ func (m *mockMessageStore) ListMessagesBySender(_, _ string, _ int) ([]store.Mes
 func (m *mockMessageStore) GetMessagesSince(_ string, _ int64, _ int) ([]store.Message, error) {
 	return nil, nil
 }
-func (m *mockMessageStore) GetLatestContextToken(_ string) string                        { return "" }
-func (m *mockMessageStore) HasFreshContextToken(_ string, _ time.Duration) bool          { return false }
+func (m *mockMessageStore) GetLatestContextToken(_ string) string { return "" }
+func (m *mockMessageStore) GetRecipientContextToken(_, _ string, _ time.Duration) (string, error) {
+	return "", nil
+}
+func (m *mockMessageStore) HasFreshContextToken(_ string, _ time.Duration) bool { return false }
 func (m *mockMessageStore) BatchHasFreshContextToken(_ []string, _ time.Duration) map[string]bool {
 	return nil
 }
-func (m *mockMessageStore) UpdateMediaStatus(_, _ string, _ json.RawMessage) error   { return nil }
+func (m *mockMessageStore) UpdateMediaStatus(_, _ string, _ json.RawMessage) error { return nil }
 func (m *mockMessageStore) UpdateMediaStatusByID(_ int64, _ string, _ json.RawMessage) error {
 	return nil
 }
@@ -677,16 +676,6 @@ func TestCompleteWithRealAPI(t *testing.T) {
 		t.Skip("TEST_AI_BASE_URL and TEST_AI_API_KEY not set")
 	}
 
-	dsn := os.Getenv("TEST_DATABASE_URL")
-	if dsn == "" {
-		dsn = "postgres://openilink:openilink@localhost:15432/openilink_test?sslmode=disable"
-	}
-	db, err := postgres.Open(dsn)
-	if err != nil {
-		t.Skipf("skip: database unavailable: %v", err)
-	}
-	defer db.Close()
-
 	cfg := store.AIConfig{
 		Enabled:      true,
 		BaseURL:      baseURL,
@@ -696,7 +685,7 @@ func TestCompleteWithRealAPI(t *testing.T) {
 		MaxHistory:   5,
 	}
 
-	result, err := Complete(context.Background(), cfg, db, "nonexistent-channel", "test-sender", "Hello, what is 1+1?", nil, nil, nil)
+	result, err := Complete(context.Background(), cfg, &mockMessageStore{}, "nonexistent-bot", "test-sender", "Hello, what is 1+1?", nil, nil, nil)
 	if err != nil {
 		t.Fatalf("Complete failed: %v", err)
 	}

@@ -6,10 +6,9 @@ import (
 )
 
 type Message struct {
-	ID        int64   `json:"id"`
-	BotID     string  `json:"bot_id"`
-	ChannelID *string `json:"channel_id,omitempty"`
-	Direction string  `json:"direction"`
+	ID        int64  `json:"id"`
+	BotID     string `json:"bot_id"`
+	Direction string `json:"direction"`
 
 	Seq          *int64          `json:"seq,omitempty"`
 	MessageID    *int64          `json:"message_id,omitempty"`
@@ -44,9 +43,10 @@ type MessageStore interface {
 	GetMessage(id int64) (*Message, error)
 	ListMessages(botID string, limit int, beforeID int64) ([]Message, error)
 	ListMessagesBySender(botID, sender string, limit int) ([]Message, error)
-	ListChannelMessages(channelID, sender string, limit int) ([]Message, error)
 	GetMessagesSince(botID string, afterSeq int64, limit int) ([]Message, error)
 	GetLatestContextToken(botID string) string
+	// GetRecipientContextToken returns a recent inbound context belonging to this recipient.
+	GetRecipientContextToken(botID, recipient string, maxAge time.Duration) (string, error)
 	HasFreshContextToken(botID string, maxAge time.Duration) bool
 	BatchHasFreshContextToken(botIDs []string, maxAge time.Duration) map[string]bool
 	UpdateMediaStatus(botID, status string, keys json.RawMessage) error

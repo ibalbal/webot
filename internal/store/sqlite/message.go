@@ -8,7 +8,7 @@ import (
 	"github.com/openilink/openilink-hub/internal/store"
 )
 
-const msgSelectCols = `id, bot_id, channel_id, direction,
+const msgSelectCols = `id, bot_id, direction,
 	seq, message_id, from_user_id, to_user_id, client_id,
 	create_time_ms, update_time_ms, delete_time_ms,
 	session_id, group_id, message_type, message_state, item_list, context_token,
@@ -18,7 +18,7 @@ const msgSelectCols = `id, bot_id, channel_id, direction,
 func scanMessage(scanner interface{ Scan(...any) error }) (*store.Message, error) {
 	m := &store.Message{}
 	err := scanner.Scan(
-		&m.ID, &m.BotID, &m.ChannelID, &m.Direction,
+		&m.ID, &m.BotID, &m.Direction,
 		&m.Seq, &m.MessageID, &m.FromUserID, &m.ToUserID, &m.ClientID,
 		&m.CreateTimeMs, &m.UpdateTimeMs, &m.DeleteTimeMs,
 		&m.SessionID, &m.GroupID, &m.MessageType, &m.MessageState, &m.ItemList, &m.ContextToken,
@@ -67,17 +67,17 @@ func (db *DB) SaveMessage(m *store.Message) (store.SaveResult, error) {
 	if m.Direction == "outbound" {
 		processedAt = sql.NullInt64{Int64: db.now(), Valid: true}
 	}
-	result, err := tx.Exec(`INSERT INTO messages (bot_id, channel_id, direction,
+	result, err := tx.Exec(`INSERT INTO messages (bot_id, direction,
 		seq, message_id, from_user_id, to_user_id, client_id,
 		create_time_ms, update_time_ms, delete_time_ms,
 		session_id, group_id, message_type, message_state, item_list, context_token,
-		media_status, media_keys, raw, processed_at)
+		media_status, media_keys, raw, processed_at, created_at)
 		VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
-		m.BotID, m.ChannelID, m.Direction,
+		m.BotID, m.Direction,
 		m.Seq, m.MessageID, m.FromUserID, m.ToUserID, m.ClientID,
 		m.CreateTimeMs, m.UpdateTimeMs, m.DeleteTimeMs,
 		m.SessionID, m.GroupID, m.MessageType, m.MessageState, m.ItemList, m.ContextToken,
-		m.MediaStatus, m.MediaKeys, m.Raw, processedAt,
+		m.MediaStatus, m.MediaKeys, m.Raw, processedAt, db.now(),
 	)
 	if err != nil {
 		return store.SaveResult{}, err
@@ -122,20 +122,6 @@ func (db *DB) ListMessagesBySender(botID, sender string, limit int) ([]store.Mes
 	)
 }
 
-func (db *DB) ListChannelMessages(channelID, sender string, limit int) ([]store.Message, error) {
-	if limit <= 0 || limit > 200 {
-		limit = 50
-	}
-	var botID string
-	if err := db.QueryRow("SELECT bot_id FROM channels WHERE id = ?", channelID).Scan(&botID); err != nil {
-		return nil, err
-	}
-	return scanMessages(db,
-		"SELECT "+msgSelectCols+" FROM messages WHERE bot_id = ? AND (from_user_id = ? OR to_user_id = ?) ORDER BY id DESC LIMIT ?",
-		botID, sender, sender, limit,
-	)
-}
-
 func (db *DB) GetMessagesSince(botID string, afterSeq int64, limit int) ([]store.Message, error) {
 	if limit <= 0 {
 		limit = 100
@@ -148,16 +134,28 @@ func (db *DB) GetMessagesSince(botID string, afterSeq int64, limit int) ([]store
 
 func (db *DB) GetLatestContextToken(botID string) string {
 	var token string
-	db.QueryRow(
+	_ = db.QueryRow(
 		"SELECT context_token FROM messages WHERE bot_id = ? AND context_token != '' ORDER BY id DESC LIMIT 1",
 		botID,
 	).Scan(&token)
 	return token
 }
 
+func (db *DB) GetRecipientContextToken(botID, recipient string, maxAge time.Duration) (string, error) {
+	var token string
+	err := db.QueryRow(`SELECT context_token FROM messages
+		WHERE bot_id = ? AND direction = 'inbound' AND from_user_id = ?
+		AND context_token != '' AND created_at > ? - ? ORDER BY id DESC LIMIT 1`,
+		botID, recipient, db.now(), int(maxAge.Seconds())).Scan(&token)
+	if err == sql.ErrNoRows {
+		return "", nil
+	}
+	return token, err
+}
+
 func (db *DB) HasFreshContextToken(botID string, maxAge time.Duration) bool {
 	var count int
-	db.QueryRow(
+	_ = db.QueryRow(
 		"SELECT COUNT(*) FROM messages WHERE bot_id = ? AND context_token != '' AND created_at > ? - ? LIMIT 1",
 		botID, db.now(), int(maxAge.Seconds()),
 	).Scan(&count)
@@ -185,7 +183,7 @@ func (db *DB) UpdateMediaStatusByID(id int64, status string, keys json.RawMessag
 
 func (db *DB) UpdateMessagePayload(id int64, payload json.RawMessage) error {
 	var p map[string]any
-	json.Unmarshal(payload, &p)
+	_ = json.Unmarshal(payload, &p)
 	status, _ := p["media_status"].(string)
 	keys := json.RawMessage(`{}`)
 	if k, ok := p["media_key"].(string); ok {
@@ -198,7 +196,7 @@ func (db *DB) UpdateMessagePayload(id int64, payload json.RawMessage) error {
 
 func (db *DB) UpdateMediaPayloads(botID, eqp string, newPayload json.RawMessage) error {
 	var p map[string]any
-	json.Unmarshal(newPayload, &p)
+	_ = json.Unmarshal(newPayload, &p)
 	status, _ := p["media_status"].(string)
 	keys := json.RawMessage(`{}`)
 	if k, ok := p["media_key"].(string); ok {

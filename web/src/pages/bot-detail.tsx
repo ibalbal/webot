@@ -1,38 +1,42 @@
-import { useState, useRef } from "react";
+import { useEffect, useRef, useState } from "react";
 import { useParams, useNavigate, Link } from "react-router-dom";
 import {
-  ArrowUpRight,
   Trash2,
   Bot as BotIcon,
   Cpu,
   Unplug,
-  MessageSquare,
-  Activity,
-  Blocks,
-  Download,
-  RefreshCw,
   Sparkles,
   Pencil,
   Check,
   X,
+  ListChecks,
+  MonitorDot,
+  Blocks,
+  MessageSquare,
+  RefreshCw,
+  Copy,
+  Save,
 } from "lucide-react";
 import { Button } from "../components/ui/button";
 import { Badge } from "../components/ui/badge";
 import { botDisplayName } from "../lib/api";
 import {
   useBot,
-  useBotApps,
+  useBotMessages,
+  useAvailableModels,
   useDeleteBot,
   useSetBotAI,
   useSetBotAIModel,
+  useSetBotAIControl,
   useUpdateBot,
 } from "@/hooks/use-bots";
-import { useApps } from "@/hooks/use-apps";
-import { useAvailableModels } from "@/hooks/use-apps";
-import { useBuiltinApps, useMarketplaceApps, useSyncMarketplaceApp } from "@/hooks/use-marketplace";
-import { Card, CardFooter, CardHeader, CardTitle } from "@/components/ui/card";
+import { useBotSkills, useMenuPreview, useSetBotSkill, useSkills } from "@/hooks/use-skills";
+import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
 import { Separator } from "@/components/ui/separator";
+import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
+import { Textarea } from "@/components/ui/textarea";
 import { useToast } from "@/hooks/use-toast";
+import { useInfo, useUser } from "@/hooks/use-auth";
 import { Skeleton } from "@/components/ui/skeleton";
 import { Switch } from "@/components/ui/switch";
 import { Label } from "@/components/ui/label";
@@ -45,12 +49,25 @@ import {
   SelectValue,
 } from "@/components/ui/select";
 import { Input } from "@/components/ui/input";
-import { AppIcon } from "../components/app-icon";
-import { parseTools } from "../components/tools-display";
+import { BotDiagnosticsPanel } from "../components/bot-diagnostics-panel";
 import { useConfirm } from "@/components/ui/confirm-dialog";
+import { copyText } from "@/lib/copy-text";
+
 const DEFAULT_MODEL = "__default__";
 
-// ==================== Page ====================
+const FALLBACK_MODE_LABELS: Record<string, string> = {
+  ai_router: "AI 智能路由（自然语言识别技能，推荐）",
+  menu: "回复技能菜单",
+  ai: "转交 AI 自动回复",
+  reply: "回复固定文案",
+  silent: "静默忽略（不回复）",
+};
+
+const KIND_LABELS: Record<string, string> = {
+  builtin: "内置",
+  http: "HTTP",
+  template: "模板",
+};
 
 function formatRelativeTime(ts: number) {
   if (!ts) return "—";
@@ -63,38 +80,25 @@ function formatRelativeTime(ts: number) {
 }
 
 export function BotDetailPage() {
-  const { id } = useParams<{ id: string }>();
+  const { id = "" } = useParams<{ id: string }>();
   const navigate = useNavigate();
   const { toast } = useToast();
   const { confirm, ConfirmDialog } = useConfirm();
 
-  // Server state via react-query
-  const { data: bot, isLoading: loading } = useBot(id!);
-  const { data: installations = [] } = useBotApps(id!);
-  const { data: builtinApps = [] } = useBuiltinApps();
-  const { data: listedAppsRaw = [] } = useApps({ listing: "listed" });
-  const { data: marketplaceApps = [] } = useMarketplaceApps();
+  const { data: bot, isLoading: loading } = useBot(id);
   const { data: availableModels = [] } = useAvailableModels();
+  const { data: serverInfo } = useInfo();
+  const { data: currentUser } = useUser();
 
-  // Derived: listed apps excluding builtins, installed app IDs for this bot
-  const builtinSlugs = new Set(builtinApps.map((a: any) => a.slug));
-  const listedApps = listedAppsRaw.filter((a: any) => !builtinSlugs.has(a.slug));
-  const installedOnBot = new Set(installations.map((inst: any) => inst.app_id));
-  const marketplaceLoading = false; // All queries load in parallel, handled by isLoading above
-
-  // Mutations
   const updateBotMutation = useUpdateBot();
   const deleteBotMutation = useDeleteBot();
   const setAIMutation = useSetBotAI();
   const setAIModelMutation = useSetBotAIModel();
-  const syncAppMutation = useSyncMarketplaceApp();
+  const setAIControlMutation = useSetBotAIControl();
 
-  // Local UI state
-  const [syncing, setSyncing] = useState(false);
   const [isDeleting, setIsDeleting] = useState(false);
   const [editingDisplayName, setEditingDisplayName] = useState(false);
   const [displayNameDraft, setDisplayNameDraft] = useState("");
-  const marketplaceRef = useRef<HTMLDivElement>(null);
   const deleteInFlightRef = useRef(false);
 
   const handleDeleteBot = async () => {
@@ -111,7 +115,7 @@ export function BotDetailPage() {
     try {
       const ok = await confirm({
         title: "删除确认",
-        description: "确定要删除此账号？相关转发规则将停止工作。",
+        description: "确定要删除此账号？相关的技能响应和 AI 控制将停止工作。",
         confirmText: "删除",
         variant: "destructive",
       });
@@ -135,7 +139,8 @@ export function BotDetailPage() {
     }
   };
 
-  const handleAutoRenewalChange = async (hours: number) => {
+  const handleAutoRenewalChange = (hours: number) => {
+    if (!bot) return;
     updateBotMutation.mutate(
       { id: bot.id, data: { reminder_hours: hours } },
       {
@@ -146,27 +151,16 @@ export function BotDetailPage() {
     );
   };
 
-  const handleInstallApp = async (app: any) => {
-    if (app.local_id) {
-      navigate(`/dashboard/accounts/${id}/install/${app.local_id}`);
-      return;
-    }
-    setSyncing(true);
-    syncAppMutation.mutate(app.slug, {
-      onSuccess: (synced: any) => navigate(`/dashboard/accounts/${id}/install/${synced.id}`),
-      onError: (e) => toast({ variant: "destructive", title: "同步失败", description: e.message }),
-      onSettled: () => setSyncing(false),
-    });
-  };
-
-  if (loading)
+  if (loading) {
     return (
       <div className="space-y-6">
         <Skeleton className="h-20 w-full rounded-3xl" />
         <Skeleton className="h-96 w-full rounded-3xl" />
       </div>
     );
-  if (!bot)
+  }
+
+  if (!bot) {
     return (
       <div className="py-20 text-center space-y-4">
         <Unplug className="h-12 w-12 mx-auto opacity-20" />
@@ -176,13 +170,14 @@ export function BotDetailPage() {
         </Button>
       </div>
     );
+  }
 
   return (
-    <div className="flex flex-col gap-8 h-full">
+    <div className="flex flex-col gap-6 h-full">
       {ConfirmDialog}
+
       {/* Entity Banner */}
       <div className="flex flex-col md:flex-row md:items-start justify-between gap-6">
-        {/* Identity */}
         <div className="flex items-center gap-4">
           <div className="h-14 w-14 rounded-2xl bg-primary/10 flex items-center justify-center text-primary border border-primary/20 shrink-0">
             <BotIcon className="h-7 w-7" />
@@ -274,21 +269,54 @@ export function BotDetailPage() {
         {/* Actions */}
         <div className="flex items-center gap-2 flex-wrap shrink-0">
           <Button variant="outline" size="sm" asChild>
-            <Link to={`/dashboard/accounts/${id}/console`}>
-              <MessageSquare className="h-3.5 w-3.5" />
-              消息控制台
+            <Link to={`/dashboard/accounts/${id}/ai-control`}>
+              <MonitorDot className="h-3.5 w-3.5" />
+              AI 控制
             </Link>
           </Button>
           <Button variant="outline" size="sm" asChild>
-            <Link to={`/dashboard/accounts/${id}/traces`}>
-              <Activity className="h-3.5 w-3.5" />
-              消息追踪
+            <Link to={`/dashboard/accounts/${id}/send-jobs`}>
+              <ListChecks className="h-3.5 w-3.5" />
+              发送任务
             </Link>
           </Button>
 
           <Separator orientation="vertical" className="h-6 mx-1" />
 
-          {/* AI toggle */}
+          {/* AI Control quick toggle */}
+          <div className="flex items-center gap-1.5">
+            <Label
+              htmlFor={`ai-control-toggle-${id}`}
+              className="text-xs text-muted-foreground flex items-center gap-1.5 cursor-pointer"
+            >
+              <MonitorDot className="h-3.5 w-3.5 text-primary" />
+              AI 控制开关
+            </Label>
+            <Switch
+              id={`ai-control-toggle-${id}`}
+              checked={bot.ai_control_enabled || false}
+              disabled={setAIControlMutation.isPending}
+              onCheckedChange={(enabled) => {
+                setAIControlMutation.mutate(
+                  { botId: id, enabled },
+                  {
+                    onSuccess: () =>
+                      toast({ title: enabled ? "AI 控制已开启" : "AI 控制已关闭" }),
+                    onError: (err) =>
+                      toast({
+                        variant: "destructive",
+                        title: "操作失败",
+                        description: err.message,
+                      }),
+                  },
+                );
+              }}
+            />
+          </div>
+
+          <Separator orientation="vertical" className="h-6 mx-1" />
+
+          {/* AI reply toggle */}
           <div className="flex items-center gap-1.5">
             <Label
               htmlFor={`ai-toggle-${id}`}
@@ -302,9 +330,16 @@ export function BotDetailPage() {
               checked={bot.ai_enabled || false}
               onCheckedChange={(enabled) => {
                 setAIMutation.mutate(
-                  { botId: id!, enabled },
+                  { botId: id, enabled },
                   {
-                    onSuccess: () => toast({ title: enabled ? "AI 回复已开启" : "AI 回复已关闭" }),
+                    onSuccess: () =>
+                      toast({
+                        title: enabled
+                          ? serverInfo?.ai === false
+                            ? "AI 开关已开启，模型服务尚未配置"
+                            : "AI 回复已开启"
+                          : "AI 回复已关闭",
+                      }),
                     onError: (err) =>
                       toast({
                         variant: "destructive",
@@ -317,7 +352,22 @@ export function BotDetailPage() {
             />
           </div>
 
-          {/* Model selector */}
+          {bot.ai_enabled && serverInfo?.ai === false && (
+            <p role="status" className="w-full text-sm text-amber-900 dark:text-amber-200">
+              AI 回复暂不可用：尚未配置模型服务的 API Key。
+              {currentUser?.role === "admin" || currentUser?.role === "superadmin" ? (
+                <Link
+                  to="/dashboard/settings/ai"
+                  className="ml-1 underline underline-offset-4"
+                >
+                  前往 AI 配置
+                </Link>
+              ) : (
+                "请联系管理员完成配置。"
+              )}
+            </p>
+          )}
+
           {bot.ai_enabled && availableModels.length > 0 && (
             <div className="flex items-center gap-1.5">
               <Label className="text-xs font-bold uppercase text-muted-foreground">模型</Label>
@@ -326,7 +376,7 @@ export function BotDetailPage() {
                 onValueChange={(val) => {
                   const model = val === DEFAULT_MODEL ? "" : val;
                   setAIModelMutation.mutate(
-                    { botId: id!, model },
+                    { botId: id, model },
                     {
                       onSuccess: () =>
                         toast({ title: model ? `已切换到模型：${model}` : "已恢复全局默认模型" }),
@@ -383,29 +433,17 @@ export function BotDetailPage() {
                   </span>
                 </TooltipTrigger>
                 <TooltipContent side="bottom" className="text-xs space-y-1">
-                  <p>微信 24 小时窗口目前不能静默自动续期，Hub 只会在到期前提醒你回一条消息。</p>
+                  <p>微信 24 小时窗口目前不能静默自动续期，系统会在到期前提醒你回一条消息。</p>
                   <p>
-                    上次消息:{" "}
+                    上次消息：
                     {bot.last_msg_at ? new Date(bot.last_msg_at * 1000).toLocaleString() : "无"}
                   </p>
                   <p>
-                    上次提醒:{" "}
+                    上次提醒：
                     {bot.last_reminded_at
                       ? new Date(bot.last_reminded_at * 1000).toLocaleString()
                       : "无"}
                   </p>
-                  <p>
-                    下次提醒:{" "}
-                    {bot.last_msg_at
-                      ? new Date(
-                          Math.max(
-                            bot.last_msg_at + bot.reminder_hours * 3600,
-                            (bot.last_reminded_at || 0) + 3600,
-                          ) * 1000,
-                        ).toLocaleString()
-                      : "等待首条消息"}
-                  </p>
-                  <p>收到提醒后，在微信里回复任意消息即可刷新窗口。</p>
                 </TooltipContent>
               </Tooltip>
             )}
@@ -433,234 +471,347 @@ export function BotDetailPage() {
         </div>
       </div>
 
-      {/* Installed Apps + Marketplace */}
-      <>
-        {/* Installed Apps Section */}
-        <div className="space-y-4">
-          <h2 className="text-sm font-semibold text-muted-foreground">已安装的应用</h2>
-          {installations.length === 0 ? (
-            <div className="text-center py-16 space-y-3 border-2 border-dashed rounded-xl">
-              <Blocks className="w-8 h-8 mx-auto text-muted-foreground/40" />
-              <p className="text-sm text-muted-foreground">暂无安装的应用</p>
-              <Button variant="outline" size="sm" asChild>
-                <Link to="/dashboard/apps">去应用市场看看</Link>
+      <BotDiagnosticsPanel botId={id} />
+
+      <Tabs defaultValue="menu" className="space-y-4">
+        <TabsList>
+          <TabsTrigger value="menu">菜单与兜底设置</TabsTrigger>
+          <TabsTrigger value="skills">
+            <Blocks className="h-3.5 w-3.5 mr-1.5" />
+            本账号技能
+          </TabsTrigger>
+          <TabsTrigger value="messages">
+            <MessageSquare className="h-3.5 w-3.5 mr-1.5" />
+            最近消息
+          </TabsTrigger>
+        </TabsList>
+
+        <TabsContent value="menu" className="m-0">
+          <BotMenuFallbackCard bot={bot} />
+        </TabsContent>
+
+        <TabsContent value="skills" className="m-0">
+          <BotSkillsSection botId={bot.id} />
+        </TabsContent>
+
+        <TabsContent value="messages" className="m-0">
+          <BotMessagesSection botId={bot.id} />
+        </TabsContent>
+      </Tabs>
+    </div>
+  );
+}
+
+function BotMenuFallbackCard({ bot }: { bot: NonNullable<ReturnType<typeof useBot>["data"]> }) {
+  const updateBotMutation = useUpdateBot();
+  const { data: preview, refetch: refetchPreview, isFetching } = useMenuPreview(bot.id, "free");
+  const { toast } = useToast();
+
+  const [menuHeader, setMenuHeader] = useState(bot.menu_header ?? "");
+  const [menuFooter, setMenuFooter] = useState(bot.menu_footer ?? "");
+  const [fallbackMode, setFallbackMode] = useState(bot.fallback_mode || "menu");
+  const [fallbackReply, setFallbackReply] = useState(bot.fallback_reply ?? "");
+
+  useEffect(() => {
+    setMenuHeader(bot.menu_header ?? "");
+    setMenuFooter(bot.menu_footer ?? "");
+    setFallbackMode(bot.fallback_mode || "menu");
+    setFallbackReply(bot.fallback_reply ?? "");
+  }, [bot.id, bot.menu_header, bot.menu_footer, bot.fallback_mode, bot.fallback_reply]);
+
+  const handleSave = (e: React.FormEvent) => {
+    e.preventDefault();
+    updateBotMutation.mutate(
+      {
+        id: bot.id,
+        data: {
+          menu_header: menuHeader,
+          menu_footer: menuFooter,
+          fallback_mode: fallbackMode,
+          fallback_reply: fallbackReply,
+        },
+      },
+      {
+        onSuccess: () => {
+          toast({ title: "菜单与兜底配置已保存" });
+          void refetchPreview();
+        },
+        onError: (err) =>
+          toast({ variant: "destructive", title: "保存失败", description: err.message }),
+      },
+    );
+  };
+
+  return (
+    <div className="grid gap-6 lg:grid-cols-5">
+      <Card className="lg:col-span-3 border-border/50">
+        <CardHeader>
+          <CardTitle className="text-base">菜单文案与未命中兜底策略</CardTitle>
+          <CardDescription>
+            自定义微信用户触发「菜单」时的顶部/底部文案，以及消息未命中任何技能时的默认处理方式。
+          </CardDescription>
+        </CardHeader>
+        <CardContent>
+          <form onSubmit={handleSave} className="space-y-4">
+            <div className="space-y-1.5">
+              <Label htmlFor="menu-header">菜单顶部文案（menu_header）</Label>
+              <Textarea
+                id="menu-header"
+                rows={3}
+                value={menuHeader}
+                onChange={(e) => setMenuHeader(e.target.value)}
+                placeholder="例如：欢迎使用智能助手，回复对应指令即可使用以下功能："
+              />
+            </div>
+
+            <div className="space-y-1.5">
+              <Label htmlFor="menu-footer">菜单底部文案（menu_footer）</Label>
+              <Textarea
+                id="menu-footer"
+                rows={2}
+                value={menuFooter}
+                onChange={(e) => setMenuFooter(e.target.value)}
+                placeholder="例如：回复「兑换 卡密」可激活会员或积分，有问题请联系管理员。"
+              />
+            </div>
+
+            <div className="space-y-1.5">
+              <Label htmlFor="fallback-mode">未命中技能兜底模式（fallback_mode）</Label>
+              <Select value={fallbackMode} onValueChange={setFallbackMode}>
+                <SelectTrigger id="fallback-mode">
+                  <SelectValue />
+                </SelectTrigger>
+                <SelectContent>
+                  {Object.entries(FALLBACK_MODE_LABELS).map(([k, label]) => (
+                    <SelectItem key={k} value={k}>
+                      {label}
+                    </SelectItem>
+                  ))}
+                </SelectContent>
+              </Select>
+              <p className="text-xs text-muted-foreground">
+                选择「AI 智能路由」后，用户直接说自然语言即可自动匹配技能并提取参数，并自动沉淀微调训练数据。
+              </p>
+            </div>
+
+            {fallbackMode === "reply" && (
+              <div className="space-y-1.5">
+                <Label htmlFor="fallback-reply">固定兜底回复内容（fallback_reply）</Label>
+                <Textarea
+                  id="fallback-reply"
+                  rows={3}
+                  value={fallbackReply}
+                  onChange={(e) => setFallbackReply(e.target.value)}
+                  placeholder="例如：暂未识别该指令，请回复「菜单」查看支持的功能列表。"
+                />
+              </div>
+            )}
+
+            <div className="flex justify-end pt-2">
+              <Button type="submit" disabled={updateBotMutation.isPending}>
+                <Save className="h-4 w-4 mr-1.5" />
+                {updateBotMutation.isPending ? "保存中…" : "保存配置"}
               </Button>
             </div>
-          ) : (
-            <div className="grid gap-4 md:grid-cols-2 lg:grid-cols-3">
-              {installations.map((inst) => (
-                <Link
-                  key={inst.id}
-                  to={`/dashboard/accounts/${id}/apps/${inst.id}`}
-                  className="group block"
-                >
-                  <Card className="h-full border-border/50 transition-all hover:border-primary/30 hover:shadow-md">
-                    <CardHeader className="pb-3">
-                      <div className="flex items-start justify-between gap-2">
-                        <div className="flex items-center gap-3 min-w-0">
-                          <AppIcon
-                            icon={inst.app_icon}
-                            iconUrl={inst.app_icon_url}
-                            size="h-9 w-9"
-                          />
-                          <div className="min-w-0">
-                            <CardTitle className="text-sm font-semibold truncate group-hover:text-primary transition-colors">
-                              {inst.app_name}
-                            </CardTitle>
-                            {inst.handle ? (
-                              <p className="text-[11px] font-mono text-muted-foreground mt-0.5">
-                                @{inst.handle}
-                              </p>
-                            ) : null}
-                          </div>
-                        </div>
-                        <Badge
-                          variant={inst.enabled ? "default" : "outline"}
-                          className="shrink-0 text-[10px]"
-                        >
-                          {inst.enabled ? "运行中" : "已停用"}
-                        </Badge>
-                      </div>
-                    </CardHeader>
-                    <CardFooter className="pt-2 pb-4 px-4 flex justify-between items-center border-t border-border/40">
-                      <span className="text-[11px] font-mono text-muted-foreground/60">
-                        {inst.app_slug}
-                      </span>
-                      <ArrowUpRight className="h-3.5 w-3.5 text-muted-foreground/40 group-hover:text-primary transition-colors" />
-                    </CardFooter>
-                  </Card>
-                </Link>
-              ))}
-            </div>
-          )}
-        </div>
+          </form>
+        </CardContent>
+      </Card>
 
-        {/* App Marketplace Section */}
-        <div ref={marketplaceRef} className="space-y-6">
-          <h2 className="text-sm font-semibold text-muted-foreground">应用市场</h2>
-
-          {/* Builtin Apps */}
-          {!marketplaceLoading && builtinApps.length > 0 ? (
-            <div className="space-y-2">
-              <h3 className="text-xs text-muted-foreground/60 px-1">内置应用</h3>
-              <div className="divide-y divide-border/50 rounded-xl border border-border/50 overflow-hidden">
-                {builtinApps.map((app: any) => (
-                  <div
-                    key={app.slug || app.id}
-                    className="group flex items-center gap-4 px-4 py-3.5 bg-card hover:bg-muted/40 transition-colors"
-                  >
-                    <AppIcon icon={app.icon} iconUrl={app.icon_url} size="h-9 w-9" />
-                    <div className="flex-1 min-w-0">
-                      <div className="flex items-center gap-2">
-                        <p className="text-sm font-semibold leading-tight">{app.name}</p>
-                        {installedOnBot.has(app.id) ? (
-                          <Badge variant="secondary" className="text-[10px] shrink-0">
-                            已安装
-                          </Badge>
-                        ) : null}
-                      </div>
-                      <p className="text-xs text-muted-foreground mt-0.5 line-clamp-1">
-                        {app.description}
-                      </p>
-                    </div>
-                    {parseTools(app.tools).length > 0 ? (
-                      <span className="text-[11px] text-muted-foreground/50 shrink-0 hidden sm:block">
-                        {parseTools(app.tools).length} 个命令
-                      </span>
-                    ) : null}
-                    {installedOnBot.has(app.id) ? (
-                      <span className="text-[11px] text-muted-foreground/50 shrink-0">已安装</span>
-                    ) : (
-                      <Button
-                        size="sm"
-                        variant="outline"
-                        className="shrink-0 gap-1.5"
-                        onClick={() => navigate(`/dashboard/accounts/${id}/install/${app.id}`)}
-                      >
-                        <Download className="h-3.5 w-3.5" />
-                        安装
-                      </Button>
-                    )}
-                  </div>
-                ))}
-              </div>
-            </div>
-          ) : null}
-
-          {/* Listed Apps */}
-          {!marketplaceLoading && listedApps.length > 0 ? (
-            <div className="space-y-2">
-              <h3 className="text-xs text-muted-foreground/60 px-1">推荐应用</h3>
-              <div className="divide-y divide-border/50 rounded-xl border border-border/50 overflow-hidden">
-                {listedApps.map((app: any) => (
-                  <div
-                    key={app.id}
-                    className="group flex items-center gap-4 px-4 py-3.5 bg-card hover:bg-muted/40 transition-colors"
-                  >
-                    <AppIcon icon={app.icon} iconUrl={app.icon_url} size="h-9 w-9" />
-                    <div className="flex-1 min-w-0">
-                      <div className="flex items-center gap-2">
-                        <p className="text-sm font-semibold leading-tight truncate">{app.name}</p>
-                        {app.version ? (
-                          <Badge variant="outline" className="text-[10px] font-mono shrink-0">
-                            v{app.version}
-                          </Badge>
-                        ) : null}
-                        {installedOnBot.has(app.id) ? (
-                          <Badge variant="secondary" className="text-[10px] shrink-0">
-                            已安装
-                          </Badge>
-                        ) : null}
-                      </div>
-                      <p className="text-xs text-muted-foreground mt-0.5 line-clamp-1">
-                        {app.description}
-                      </p>
-                    </div>
-                    {installedOnBot.has(app.id) ? (
-                      <span className="text-[11px] text-muted-foreground/50 shrink-0">已安装</span>
-                    ) : (
-                      <Button
-                        size="sm"
-                        variant="outline"
-                        className="shrink-0 gap-1.5"
-                        onClick={() => navigate(`/dashboard/accounts/${id}/install/${app.id}`)}
-                      >
-                        <Download className="h-3.5 w-3.5" />
-                        安装
-                      </Button>
-                    )}
-                  </div>
-                ))}
-              </div>
-            </div>
-          ) : null}
-
-          {/* Marketplace Apps */}
-          {!marketplaceLoading && marketplaceApps.length > 0 ? (
-            <div className="space-y-2">
-              <h3 className="text-xs text-muted-foreground/60 px-1">远程市场</h3>
-              <div className="divide-y divide-border/50 rounded-xl border border-border/50 overflow-hidden">
-                {marketplaceApps.map((app) => (
-                  <div
-                    key={app.slug || app.id}
-                    className="group flex items-center gap-4 px-4 py-3.5 bg-card hover:bg-muted/40 transition-colors"
-                  >
-                    <AppIcon icon={app.icon} iconUrl={app.icon_url} size="h-9 w-9" />
-                    <div className="flex-1 min-w-0">
-                      <div className="flex items-center gap-2">
-                        <p className="text-sm font-semibold leading-tight truncate">{app.name}</p>
-                        {app.version ? (
-                          <Badge variant="outline" className="text-[10px] font-mono shrink-0">
-                            v{app.version}
-                          </Badge>
-                        ) : null}
-                        {app.installed ? (
-                          <Badge variant="secondary" className="text-[10px] shrink-0">
-                            已安装
-                          </Badge>
-                        ) : null}
-                      </div>
-                      <p className="text-xs text-muted-foreground mt-0.5 line-clamp-1">
-                        {app.description || "暂无描述"}
-                      </p>
-                    </div>
-                    {app.author ? (
-                      <span className="text-[11px] text-muted-foreground/50 shrink-0 hidden sm:block">
-                        {app.author}
-                      </span>
-                    ) : null}
-                    {app.installed && app.update_available ? (
-                      <Button
-                        size="sm"
-                        variant="outline"
-                        className="shrink-0 gap-1.5"
-                        disabled={syncing}
-                        onClick={() => handleInstallApp(app)}
-                      >
-                        <RefreshCw className="h-3.5 w-3.5" />
-                        更新
-                      </Button>
-                    ) : app.installed ? (
-                      <span className="text-[11px] text-muted-foreground/50 shrink-0">已安装</span>
-                    ) : (
-                      <Button
-                        size="sm"
-                        variant="outline"
-                        className="shrink-0 gap-1.5"
-                        disabled={syncing}
-                        onClick={() => handleInstallApp(app)}
-                      >
-                        <Download className="h-3.5 w-3.5" />
-                        安装
-                      </Button>
-                    )}
-                  </div>
-                ))}
-              </div>
-            </div>
-          ) : null}
-        </div>
-      </>
+      <Card className="lg:col-span-2 border-border/50">
+        <CardHeader className="pb-3 flex flex-row items-center justify-between space-y-0">
+          <div>
+            <CardTitle className="text-base">菜单实时预览</CardTitle>
+            <CardDescription className="text-xs">普通用户视角</CardDescription>
+          </div>
+          <Button
+            variant="ghost"
+            size="icon-sm"
+            onClick={() => void refetchPreview()}
+            disabled={isFetching}
+            aria-label="刷新菜单预览"
+          >
+            <RefreshCw className={`h-3.5 w-3.5 ${isFetching ? "animate-spin" : ""}`} />
+          </Button>
+        </CardHeader>
+        <CardContent className="space-y-3">
+          <div className="rounded-2xl bg-muted/40 border p-4">
+            <pre className="text-xs leading-relaxed whitespace-pre-wrap break-words font-sans">
+              {preview?.menu || "保存配置或前往「技能菜单」启用技能后可查看实时菜单预览。"}
+            </pre>
+          </div>
+          <Button variant="outline" size="sm" className="w-full" asChild>
+            <Link to="/dashboard/skills">前往技能菜单切换角色预览</Link>
+          </Button>
+        </CardContent>
+      </Card>
     </div>
+  );
+}
+
+function BotSkillsSection({ botId }: { botId: string }) {
+  const { data: globalSkills = [], isLoading: skillsLoading } = useSkills();
+  const { data: botSkills = [], isLoading: bindingsLoading } = useBotSkills(botId);
+  const setBotSkillMutation = useSetBotSkill();
+  const { toast } = useToast();
+
+  const bindingMap = new Map(botSkills.map((b) => [b.skill_id, b]));
+
+  if (skillsLoading || bindingsLoading) {
+    return <Skeleton className="h-48 w-full rounded-xl" />;
+  }
+
+  return (
+    <Card className="border-border/50">
+      <CardHeader className="flex flex-row items-center justify-between gap-4 space-y-0">
+        <div>
+          <CardTitle className="text-base">本账号技能开关</CardTitle>
+          <CardDescription>
+            控制每个全局技能在当前微信账号下是否启用，更改会立即同步到微信文本菜单。
+          </CardDescription>
+        </div>
+        <Button variant="outline" size="sm" asChild>
+          <Link to="/dashboard/skills">管理全部技能</Link>
+        </Button>
+      </CardHeader>
+      <CardContent>
+        {globalSkills.length === 0 ? (
+          <div className="text-center py-12 border border-dashed rounded-xl space-y-3">
+            <Blocks className="h-8 w-8 mx-auto text-muted-foreground/40" />
+            <p className="text-sm text-muted-foreground">尚未创建任何技能</p>
+            <Button variant="outline" size="sm" asChild>
+              <Link to="/dashboard/skills">前往技能菜单新建</Link>
+            </Button>
+          </div>
+        ) : (
+          <div className="divide-y rounded-xl border">
+            {globalSkills.map((skill) => {
+              const binding = bindingMap.get(skill.id);
+              const enabledOnBot = binding ? binding.enabled : skill.enabled;
+              return (
+                <div
+                  key={skill.id}
+                  className="flex items-center justify-between gap-4 px-4 py-3.5"
+                >
+                  <div className="min-w-0 space-y-0.5">
+                    <div className="flex items-center gap-2 flex-wrap">
+                      <span className="font-medium text-sm">{skill.name}</span>
+                      <Badge variant="outline" className="text-[10px]">
+                        {KIND_LABELS[skill.kind] || skill.kind}
+                      </Badge>
+                      <Badge variant="secondary" className="text-[10px]">
+                        {skill.category}
+                      </Badge>
+                      {!skill.enabled && (
+                        <Badge variant="outline" className="text-[10px] text-muted-foreground">
+                          全局已停用
+                        </Badge>
+                      )}
+                    </div>
+                    <p className="text-xs text-muted-foreground line-clamp-1">
+                      {skill.description || skill.usage_hint || "暂无说明"}
+                    </p>
+                  </div>
+                  <Switch
+                    aria-label={`切换技能 ${skill.name}`}
+                    checked={enabledOnBot}
+                    disabled={!skill.enabled || setBotSkillMutation.isPending}
+                    onCheckedChange={(checked) => {
+                      setBotSkillMutation.mutate(
+                        { botId, skillId: skill.id, enabled: checked },
+                        {
+                          onSuccess: () =>
+                            toast({
+                              title: checked
+                                ? `已为此账号启用「${skill.name}」`
+                                : `已为此账号关闭「${skill.name}」`,
+                            }),
+                          onError: (err) =>
+                            toast({
+                              variant: "destructive",
+                              title: "操作失败",
+                              description: err.message,
+                            }),
+                        },
+                      );
+                    }}
+                  />
+                </div>
+              );
+            })}
+          </div>
+        )}
+      </CardContent>
+    </Card>
+  );
+}
+
+function BotMessagesSection({ botId }: { botId: string }) {
+  const { data, isLoading, isFetching, refetch } = useBotMessages(botId, 30);
+  const { toast } = useToast();
+  const messages = data?.messages || [];
+
+  return (
+    <Card className="border-border/50">
+      <CardHeader className="flex flex-row items-center justify-between gap-4 space-y-0">
+        <div>
+          <CardTitle className="text-base">最近消息记录</CardTitle>
+          <CardDescription>
+            展示最近 30 条收发消息，可一键复制访客 sender_id 用于会员管理或 AI 控制授权。
+          </CardDescription>
+        </div>
+        <Button variant="outline" size="sm" onClick={() => void refetch()} disabled={isFetching}>
+          <RefreshCw className={`h-3.5 w-3.5 mr-1.5 ${isFetching ? "animate-spin" : ""}`} />
+          刷新
+        </Button>
+      </CardHeader>
+      <CardContent>
+        {isLoading ? (
+          <Skeleton className="h-48 w-full rounded-xl" />
+        ) : messages.length === 0 ? (
+          <div className="text-center py-12 border border-dashed rounded-xl text-sm text-muted-foreground">
+            暂无消息记录
+          </div>
+        ) : (
+          <div className="divide-y rounded-xl border max-h-[480px] overflow-y-auto">
+            {messages.map((msg: any) => {
+              const sender = msg.sender_id || msg.from_user || msg.peer_id || "";
+              const isOut = msg.direction === "out" || msg.is_self;
+              const ts = msg.created_at || msg.timestamp;
+              return (
+                <div key={msg.id || `${ts}-${sender}`} className="p-3.5 space-y-1.5 text-sm">
+                  <div className="flex items-center justify-between gap-2 flex-wrap text-xs">
+                    <div className="flex items-center gap-2 min-w-0">
+                      <Badge variant={isOut ? "secondary" : "outline"} className="text-[10px]">
+                        {isOut ? "发出" : "收到"}
+                      </Badge>
+                      {sender && (
+                        <button
+                          type="button"
+                          onClick={async () => {
+                            await copyText(sender);
+                            toast({ title: "已复制 sender_id" });
+                          }}
+                          className="inline-flex items-center gap-1 font-mono text-muted-foreground hover:text-foreground truncate max-w-[260px]"
+                          title="点击复制 sender_id"
+                        >
+                          <span className="truncate">{sender}</span>
+                          <Copy className="h-3 w-3 shrink-0" />
+                        </button>
+                      )}
+                    </div>
+                    <span className="text-muted-foreground tabular-nums">
+                      {ts ? new Date(ts * 1000).toLocaleString("zh-CN", { hour12: false }) : "—"}
+                    </span>
+                  </div>
+                  <p className="text-sm whitespace-pre-wrap break-words">
+                    {msg.content || msg.text || `[${msg.msg_type || "媒体消息"}]`}
+                  </p>
+                </div>
+              );
+            })}
+          </div>
+        )}
+      </CardContent>
+    </Card>
   );
 }

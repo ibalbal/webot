@@ -10,10 +10,9 @@ import (
 	"sync"
 	"time"
 
-	appdelivery "github.com/openilink/openilink-hub/internal/app"
+	"github.com/openilink/openilink-hub/internal/messaging"
 	"github.com/openilink/openilink-hub/internal/provider"
 	"github.com/openilink/openilink-hub/internal/push"
-	"github.com/openilink/openilink-hub/internal/relay"
 	"github.com/openilink/openilink-hub/internal/sink"
 	"github.com/openilink/openilink-hub/internal/storage"
 	"github.com/openilink/openilink-hub/internal/store"
@@ -21,31 +20,44 @@ import (
 
 const maxConcurrentDownloads = 5
 
-// Manager manages all active bot instances.
-type Manager struct {
-	mu        sync.RWMutex
-	instances map[string]*Instance
-	store     store.Store
-	hub       *relay.Hub
-	aiSink    *sink.AI            // AI sink (bot-level)
-	storage   storage.Store       // optional, for media files
-	baseURL   string              // Hub origin for proxy URLs
-	dlSem     chan struct{}        // semaphore for concurrent media downloads
-	appDisp   *appdelivery.Dispatcher // app event delivery
-	appWSHub  *appdelivery.WSHub      // app WebSocket connections
-	pushHub   *push.Hub               // browser push WebSocket
+// InboundContext carries a newly persisted inbound message into an InboundHandler
+// (such as the v2 skill routing engine).
+type InboundContext struct {
+	Bot               *store.Bot
+	Instance          *Instance
+	Message           provider.InboundMessage
+	SourceMessageDBID int64
+	MsgType           string
+	Content           string
 }
 
-func NewManager(s store.Store, hub *relay.Hub, aiSink *sink.AI, st storage.Store, baseURL string) *Manager {
+// InboundHandler processes an inbound message and returns true if handled.
+type InboundHandler func(ctx context.Context, in InboundContext) bool
+
+// Manager manages all active bot instances.
+type Manager struct {
+	typingMu         sync.Mutex
+	typingSessions   map[string]*typingSession
+	aiControlHandler AIControlHandler
+	inboundHandler   InboundHandler
+	mu               sync.RWMutex
+	instances        map[string]*Instance
+	store            store.Store
+	aiSink           *sink.AI      // AI sink (bot-level)
+	storage          storage.Store // optional, for media files
+	baseURL          string        // server origin for proxy URLs
+	dlSem            chan struct{} // semaphore for concurrent media downloads
+	pushHub          *push.Hub     // browser push WebSocket
+}
+
+func NewManager(s store.Store, aiSink *sink.AI, st storage.Store, baseURL string) *Manager {
 	return &Manager{
 		instances: make(map[string]*Instance),
 		store:     s,
-		hub:       hub,
 		aiSink:    aiSink,
 		storage:   st,
 		baseURL:   baseURL,
 		dlSem:     make(chan struct{}, maxConcurrentDownloads),
-		appDisp:   appdelivery.NewDispatcher(s),
 	}
 }
 
@@ -54,10 +66,16 @@ func (m *Manager) SetPushHub(hub *push.Hub) {
 	m.pushHub = hub
 }
 
-// SetAppWSHub sets the WebSocket hub for app installations.
-// Called after both Manager and WSHub are created in main.go.
-func (m *Manager) SetAppWSHub(hub *appdelivery.WSHub) {
-	m.appWSHub = hub
+// SetInboundHandler registers a pluggable inbound message handler (e.g. skill engine).
+func (m *Manager) SetInboundHandler(h InboundHandler) {
+	m.mu.Lock()
+	m.inboundHandler = h
+	m.mu.Unlock()
+}
+
+// AISink returns the configured AI chat runner.
+func (m *Manager) AISink() *sink.AI {
+	return m.aiSink
 }
 
 func (m *Manager) StartAll(ctx context.Context) {
@@ -70,7 +88,6 @@ func (m *Manager) StartAll(ctx context.Context) {
 		if len(b.Credentials) == 0 || string(b.Credentials) == "{}" {
 			continue
 		}
-		// Don't auto-start bots with expired sessions — need manual re-bind
 		if b.Status == "session_expired" {
 			slog.Info("skip expired bot", "bot", b.ID)
 			continue
@@ -81,30 +98,34 @@ func (m *Manager) StartAll(ctx context.Context) {
 	}
 	slog.Info("started all bots", "count", len(bots))
 
-	// Start background reminder checker
 	go m.reminderLoop(ctx)
 }
 
 func (m *Manager) StartBot(ctx context.Context, bot *store.Bot) error {
 	m.mu.Lock()
 	defer m.mu.Unlock()
-	if old, ok := m.instances[bot.ID]; ok {
-		old.Stop()
-	}
-
 	factory, ok := provider.Get(bot.Provider)
 	if !ok {
 		slog.Error("unknown provider", "provider", bot.Provider, "bot", bot.ID)
 		return nil
 	}
+	latest, err := m.store.GetBot(bot.ID)
+	if err != nil {
+		return fmt.Errorf("load bot AI settings: %w", err)
+	}
+	if old, ok := m.instances[bot.ID]; ok {
+		old.Stop()
+	}
 
 	p := factory()
 	inst := NewInstance(bot.ID, p)
+	if bot.Provider == "ilink" {
+		inst.Provider = messaging.Guard(p, m.store, bot.ID)
+	}
 	inst.UserID = bot.UserID
-	inst.AIEnabled = bot.AIEnabled
-	inst.AIModel = bot.AIModel
+	inst.setAISettings(AISettings{Enabled: latest.AIEnabled, Model: latest.AIModel})
 
-	err := p.Start(ctx, provider.StartOptions{
+	err = p.Start(ctx, provider.StartOptions{
 		Credentials: bot.Credentials,
 		SyncState:   bot.SyncState,
 		OnMessage: func(msg provider.InboundMessage) {
@@ -129,9 +150,7 @@ func (m *Manager) StartBot(ctx context.Context, bot *store.Bot) error {
 	m.instances[bot.ID] = inst
 	slog.Info("bot started", "bot", bot.ID, "provider", bot.Provider)
 
-	// Recover any messages that were stored but not fully processed (e.g. crash).
 	go m.recoverUnprocessed(inst)
-
 	return nil
 }
 
@@ -151,13 +170,43 @@ func (m *Manager) GetInstance(botDBID string) (*Instance, bool) {
 	return inst, ok
 }
 
-// SetBotAIModel updates the in-memory AIModel for a running bot instance.
-// It satisfies the sink.BotModelSyncer interface without creating an import cycle.
-func (m *Manager) SetBotAIModel(botDBID, model string) {
+// UpdateBotAIEnabled serializes persistence and the running instance update.
+func (m *Manager) UpdateBotAIEnabled(botDBID string, enabled bool) error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if err := m.store.UpdateBotAIEnabled(botDBID, enabled); err != nil {
+		return err
+	}
+	if inst, ok := m.instances[botDBID]; ok {
+		inst.setAIEnabled(enabled)
+	}
+	return nil
+}
+
+func (m *Manager) UpdateBotAIModel(botDBID, model string) error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if err := m.store.UpdateBotAIModel(botDBID, model); err != nil {
+		return err
+	}
+	if inst, ok := m.instances[botDBID]; ok {
+		inst.setAIModel(model)
+	}
+	return nil
+}
+
+// SetBotAIModel satisfies sink.BotModelSyncer for /model, which has already
+// persisted its change.
+func (m *Manager) SetBotAIModel(botDBID, _ string) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	if inst, ok := m.instances[botDBID]; ok {
-		inst.AIModel = model
+		latest, err := m.store.GetBot(botDBID)
+		if err != nil {
+			slog.Error("sync bot AI model failed", "bot", botDBID, "err", err)
+			return
+		}
+		inst.setAIModel(latest.AIModel)
 	}
 }
 
@@ -170,7 +219,6 @@ func (m *Manager) StopAll() {
 	m.instances = make(map[string]*Instance)
 }
 
-// reminderLoop periodically checks for bots that need inactivity reminders.
 func (m *Manager) reminderLoop(ctx context.Context) {
 	ticker := time.NewTicker(10 * time.Minute)
 	defer ticker.Stop()
@@ -200,10 +248,8 @@ func (m *Manager) checkReminders() {
 		remaining := 24 - hours
 		text := fmt.Sprintf("[系统提醒] 您的 Bot 已超过 %d 小时未收到消息，距离会话过期还有约 %d 小时。请在微信里回复任意消息以刷新 24 小时窗口。", hours, remaining)
 
-		token := m.store.GetLatestContextToken(bot.ID)
 		_, err := inst.Send(context.Background(), provider.OutboundMessage{
-			Text:         text,
-			ContextToken: token,
+			Text: text,
 		})
 		if err != nil {
 			slog.Error("reminder send failed", "bot", bot.ID, "err", err)
@@ -224,7 +270,6 @@ func (m *Manager) RetryMediaDownload(msgID int64) error {
 		return err
 	}
 
-	// Extract media params from item_list
 	var items []provider.MessageItem
 	if err := json.Unmarshal(msg.ItemList, &items); err != nil || len(items) == 0 {
 		return fmt.Errorf("no items in message")
@@ -245,16 +290,14 @@ func (m *Manager) RetryMediaDownload(msgID int64) error {
 		return fmt.Errorf("bot not connected")
 	}
 
-	// Mark as downloading
-	m.store.UpdateMediaStatusByID(msgID, "downloading", nil)
-
+	_ = m.store.UpdateMediaStatusByID(msgID, "downloading", nil)
 	slog.Info("media retry start", "msgID", msgID)
 
 	go func() {
 		defer func() {
 			if r := recover(); r != nil {
 				slog.Error("media retry panic", "msgID", msgID, "err", r)
-				m.store.UpdateMediaStatusByID(msgID, "failed", nil)
+				_ = m.store.UpdateMediaStatusByID(msgID, "failed", nil)
 			}
 		}()
 
@@ -275,27 +318,22 @@ func (m *Manager) RetryMediaDownload(msgID int64) error {
 			status = "ready"
 		}
 		keysJSON, _ := json.Marshal(keys)
-		m.store.UpdateMediaStatusByID(msgID, status, keysJSON)
+		_ = m.store.UpdateMediaStatusByID(msgID, status, keysJSON)
 		slog.Info("media retry done", "msgID", msgID, "status", status)
 	}()
 	return nil
 }
 
 func (m *Manager) onStatusChange(inst *Instance, status string) {
-	env := relay.NewEnvelope("bot_status", relay.BotStatusData{
+	if m.pushHub == nil || inst.UserID == "" {
+		return
+	}
+	m.pushHub.Notify(inst.UserID, inst.DBID, push.NewEnvelope(push.EventBotStatus, push.BotEvent{
 		BotID:  inst.DBID,
 		Status: status,
-	})
-	m.hub.Broadcast(inst.DBID, env)
+	}))
 }
 
-// onInbound processes an inbound message in three decoupled phases:
-//  1. Store — save/upsert message to DB immediately (+ start async media download)
-//  2. Route — match channels by handle/filter
-//  3. Deliver — fan out to matched channels' sinks
-//
-// Duplicate messages (same message_id seen again) only upsert the DB row and
-// push the update via WebSocket — they do NOT re-trigger sink/app delivery.
 func (m *Manager) onInbound(inst *Instance, msg provider.InboundMessage) {
 	defer func() {
 		if r := recover(); r != nil {
@@ -305,90 +343,74 @@ func (m *Manager) onInbound(inst *Instance, msg provider.InboundMessage) {
 
 	parsed := m.parseMessage(msg)
 
-	// Phase 1: Store/upsert message (independent of channels)
+	// Phase 1: Store/upsert message
 	result := m.storeMessage(inst, msg, parsed)
-
 	if !result.Inserted {
-		// Duplicate message_id: DB row was updated (not inserted). Broadcast
-		// the state change to WebSocket clients but skip full delivery.
-		m.broadcastStateUpdate(inst, msg, parsed, result.ID)
 		return
 	}
 	msgID := result.ID
+	parsed.sourceMessageDBID = msgID
 
-	// Create OTel-style tracer for this message
-	tracer := store.NewTracer(m.store, inst.DBID)
-	rootSpan := tracer.Start("process_message", store.SpanKindInternal, map[string]any{
-		"message.sender":  msg.Sender,
-		"message.content": parsed.content,
-		"message.type":    parsed.msgType,
-		"message.id":      msg.ExternalID,
-	})
+	defer m.notifyPush(inst)
 
-	// Ensure trace is flushed and browser clients notified even on panic.
-	defer func() {
-		rootSpan.End()
-		tracer.Flush()
-		m.notifyPush(inst, tracer.TraceID())
-	}()
-
-	storeSpan := tracer.StartChild(rootSpan, "store", store.SpanKindInternal, map[string]any{
-		"message.db_id": msgID,
-	})
-	storeSpan.End()
-
-	// Phase 1b: Async media download (independent of channels)
+	// Phase 1b: Async media download
 	if parsed.hasMedia && msgID > 0 {
 		go m.downloadMedia(inst, msg, msgID)
-		rootSpan.AddEvent("media_download_started", nil)
 	}
 
 	// Show typing indicator while delivering.
 	typingDone := m.startTyping(inst, msg)
 
-	// Phase 3: AI + Apps concurrently
-	var wg sync.WaitGroup
-	wg.Add(1)
-	go func() {
-		defer wg.Done()
-		m.deliverToAI(inst, msg, parsed, msgID, tracer, rootSpan)
-	}()
-	wg.Add(1)
-	go func() {
-		defer wg.Done()
-		m.deliverToApps(inst, msg, parsed, tracer, rootSpan)
-	}()
-	wg.Wait()
+	m.dispatchInbound(inst, msg, parsed, msgID)
 
-	// Stop typing indicator
 	typingDone()
 
-	// Phase 5: Mark as fully processed
 	if err := m.store.MarkProcessed(msgID); err != nil {
 		slog.Error("mark processed failed", "bot", inst.DBID, "msg", msgID, "err", err)
 	}
 }
 
-// notifyPush sends trace_completed and message_new events to browser clients.
-func (m *Manager) notifyPush(inst *Instance, traceID string) {
+func (m *Manager) dispatchInbound(inst *Instance, msg provider.InboundMessage, parsed parsedMessage, msgID int64) {
+	m.mu.RLock()
+	customHandler := m.inboundHandler
+	m.mu.RUnlock()
+
+	if customHandler != nil {
+		b, err := m.store.GetBot(inst.DBID)
+		if err == nil && b != nil {
+			if customHandler(context.Background(), InboundContext{
+				Bot:               b,
+				Instance:          inst,
+				Message:           msg,
+				SourceMessageDBID: msgID,
+				MsgType:           parsed.msgType,
+				Content:           parsed.content,
+			}) {
+				return
+			}
+		}
+	}
+
+	// Default built-in pipeline: AI control captured chat/commands -> AI chat sink
+	if !m.tryDeliverAIControlChat(inst, msg, parsed) {
+		m.deliverToAI(inst, msg, parsed, msgID)
+	}
+}
+
+func (m *Manager) notifyPush(inst *Instance) {
 	if m.pushHub == nil || inst.UserID == "" {
 		return
 	}
-	m.pushHub.Notify(inst.UserID, inst.DBID, push.NewEnvelope(push.EventTraceCompleted, push.BotEvent{
-		BotID:   inst.DBID,
-		TraceID: traceID,
-	}))
 	m.pushHub.Notify(inst.UserID, inst.DBID, push.NewEnvelope(push.EventMessageNew, push.BotEvent{
 		BotID: inst.DBID,
 	}))
 }
 
-// parsedMessage holds extracted info from an inbound message.
 type parsedMessage struct {
-	msgType    string
-	content    string
-	hasMedia   bool
-	relayItems []relay.MessageItem
+	sourceMessageDBID int64
+	msgType           string
+	content           string
+	hasMedia          bool
 }
 
 func (m *Manager) parseMessage(msg provider.InboundMessage) parsedMessage {
@@ -415,34 +437,22 @@ func (m *Manager) parseMessage(msg provider.InboundMessage) parsedMessage {
 			hasMedia = true
 		}
 	}
-
-	items := make([]relay.MessageItem, len(msg.Items))
-	for i, item := range msg.Items {
-		items[i] = convertRelayItem(item)
-	}
-
-	return parsedMessage{
-		msgType: msgType, content: content, hasMedia: hasMedia, relayItems: items,
-	}
+	return parsedMessage{msgType: msgType, content: content, hasMedia: hasMedia}
 }
 
-// buildDBMessage creates a store.Message from provider message, mirroring WeChat structure.
-func (m *Manager) buildDBMessage(botDBID string, channelID *string, msg provider.InboundMessage, p parsedMessage) *store.Message {
+func (m *Manager) buildDBMessage(botDBID string, msg provider.InboundMessage, p parsedMessage) *store.Message {
 	var raw *json.RawMessage
 	if msg.Raw != nil {
 		r := json.RawMessage(msg.Raw)
 		raw = &r
 	}
 
-	// Parse external ID as message_id
 	var messageID *int64
 	if id, err := strconv.ParseInt(msg.ExternalID, 10, 64); err == nil {
 		messageID = &id
 	}
 
-	// item_list: store provider items as JSON
 	itemList, _ := json.Marshal(msg.Items)
-
 	mediaStatus := ""
 	if p.hasMedia {
 		mediaStatus = "downloading"
@@ -450,14 +460,13 @@ func (m *Manager) buildDBMessage(botDBID string, channelID *string, msg provider
 
 	return &store.Message{
 		BotID:        botDBID,
-		ChannelID:    channelID,
 		Direction:    "inbound",
 		MessageID:    messageID,
 		FromUserID:   msg.Sender,
 		ToUserID:     msg.Recipient,
 		CreateTimeMs: &msg.Timestamp,
 		SessionID:    msg.SessionID,
-		GroupID:       msg.GroupID,
+		GroupID:      msg.GroupID,
 		MessageState: msg.MessageState,
 		ItemList:     itemList,
 		ContextToken: msg.ContextToken,
@@ -466,10 +475,8 @@ func (m *Manager) buildDBMessage(botDBID string, channelID *string, msg provider
 	}
 }
 
-// storeMessage saves/upserts the message to DB without any channel association.
-// Returns the SaveResult indicating whether it was a new insert or a duplicate update.
 func (m *Manager) storeMessage(inst *Instance, msg provider.InboundMessage, p parsedMessage) store.SaveResult {
-	dbMsg := m.buildDBMessage(inst.DBID, nil, msg, p)
+	dbMsg := m.buildDBMessage(inst.DBID, msg, p)
 	result, _ := m.store.SaveMessage(dbMsg)
 	if result.Inserted {
 		if err := m.store.IncrBotMsgCount(inst.DBID); err != nil {
@@ -479,49 +486,6 @@ func (m *Manager) storeMessage(inst *Instance, msg provider.InboundMessage, p pa
 	return result
 }
 
-// broadcastStateUpdate pushes a message state update to all connected WebSocket
-// clients for the bot (via relay hub broadcast).
-func (m *Manager) broadcastStateUpdate(inst *Instance, msg provider.InboundMessage, p parsedMessage, msgID int64) {
-	env := relay.NewEnvelope("message", relay.MessageData{
-		SeqID: msgID, ExternalID: msg.ExternalID,
-		Sender: msg.Sender, Recipient: msg.Recipient, GroupID: msg.GroupID,
-		Timestamp: msg.Timestamp, MessageState: msg.MessageState,
-		Items: p.relayItems, ContextToken: msg.ContextToken, SessionID: msg.SessionID,
-	})
-	m.hub.Broadcast(inst.DBID, env)
-}
-
-// startTyping turns on the typing indicator for the message sender and returns
-// a function that cancels it. The indicator auto-expires after 25s as a safety net.
-// If the typing ticket cannot be obtained (e.g. no context token), the returned
-// function is a no-op.
-func (m *Manager) startTyping(inst *Instance, msg provider.InboundMessage) func() {
-	if msg.ContextToken == "" {
-		return func() {}
-	}
-
-	ctx := context.Background()
-	bcfg, err := inst.Provider.GetConfig(ctx, msg.Sender, msg.ContextToken)
-	if err != nil || bcfg == nil || bcfg.TypingTicket == "" {
-		return func() {}
-	}
-
-	ticket := bcfg.TypingTicket
-	inst.Provider.SendTyping(ctx, msg.Sender, ticket, true)
-
-	// Safety: auto-cancel after 25s in case delivery hangs.
-	timer := time.AfterFunc(25*time.Second, func() {
-		inst.Provider.SendTyping(context.Background(), msg.Sender, ticket, false)
-	})
-
-	return func() {
-		timer.Stop()
-		inst.Provider.SendTyping(context.Background(), msg.Sender, ticket, false)
-	}
-}
-
-// recoverUnprocessed re-delivers inbound messages that were stored but never
-// marked as processed (e.g. hub crashed mid-delivery). Called once per bot on startup.
 func (m *Manager) recoverUnprocessed(inst *Instance) {
 	defer func() {
 		if r := recover(); r != nil {
@@ -542,26 +506,14 @@ func (m *Manager) recoverUnprocessed(inst *Instance) {
 	for i := range msgs {
 		msg := rebuildInbound(&msgs[i])
 		parsed := m.parseMessage(msg)
+		parsed.sourceMessageDBID = msgs[i].ID
 
-		// Retry media download if it was still pending
 		if msgs[i].MediaStatus == "downloading" && parsed.hasMedia {
 			go m.downloadMedia(inst, msg, msgs[i].ID)
 		}
 
-		tracer := store.NewTracer(m.store, inst.DBID)
-		rootSpan := tracer.Start("recover_message", store.SpanKindInternal, map[string]any{
-			"message.db_id": msgs[i].ID,
-			"message.id":    msg.ExternalID,
-		})
-		var rwg sync.WaitGroup
-		rwg.Add(1)
-		go func() { defer rwg.Done(); m.deliverToAI(inst, msg, parsed, msgs[i].ID, tracer, rootSpan) }()
-		rwg.Add(1)
-		go func() { defer rwg.Done(); m.deliverToApps(inst, msg, parsed, tracer, rootSpan) }()
-		rwg.Wait()
-		rootSpan.End()
-		tracer.Flush()
-		m.notifyPush(inst, tracer.TraceID())
+		m.dispatchInbound(inst, msg, parsed, msgs[i].ID)
+		m.notifyPush(inst)
 
 		if err := m.store.MarkProcessed(msgs[i].ID); err != nil {
 			slog.Error("mark recovered msg processed failed", "id", msgs[i].ID, "err", err)
@@ -570,7 +522,6 @@ func (m *Manager) recoverUnprocessed(inst *Instance) {
 	slog.Info("recovery complete", "bot", inst.DBID, "count", len(msgs))
 }
 
-// rebuildInbound reconstructs a provider.InboundMessage from a stored store.Message.
 func rebuildInbound(dbm *store.Message) provider.InboundMessage {
 	externalID := ""
 	if dbm.MessageID != nil {
@@ -581,10 +532,9 @@ func rebuildInbound(dbm *store.Message) provider.InboundMessage {
 		ts = *dbm.CreateTimeMs
 	}
 
-	// Reconstruct provider items from stored item_list JSON
 	var items []provider.MessageItem
 	if len(dbm.ItemList) > 0 {
-		json.Unmarshal(dbm.ItemList, &items)
+		_ = json.Unmarshal(dbm.ItemList, &items)
 	}
 
 	return provider.InboundMessage{
@@ -600,24 +550,20 @@ func rebuildInbound(dbm *store.Message) provider.InboundMessage {
 	}
 }
 
-// downloadMedia downloads media files async and updates stored messages.
-// Uses semaphore to limit concurrent downloads.
 func (m *Manager) downloadMedia(inst *Instance, msg provider.InboundMessage, msgID int64) {
-	// Acquire download slot
 	m.dlSem <- struct{}{}
 	defer func() { <-m.dlSem }()
 
 	defer func() {
 		if r := recover(); r != nil {
 			slog.Error("media download panic", "err", r, "bot", inst.DBID)
-			m.store.UpdateMediaStatus(inst.DBID, "failed", nil)
+			_ = m.store.UpdateMediaStatus(inst.DBID, "failed", nil)
 		}
 	}()
 
 	slog.Info("media download start", "bot", inst.DBID, "msg", msg.ExternalID)
 	silkKeys := m.processMedia(inst, &msg)
 
-	// Collect storage keys
 	keys := map[string]string{}
 	status := "failed"
 	for i, item := range msg.Items {
@@ -647,23 +593,21 @@ func (m *Manager) downloadMedia(inst *Instance, msg provider.InboundMessage, msg
 	slog.Info("media download done", "bot", inst.DBID, "msg", msg.ExternalID, "status", status)
 }
 
-
-// deliverToAI runs the AI sink at bot level, independent of channel matching.
-func (m *Manager) deliverToAI(inst *Instance, msg provider.InboundMessage, p parsedMessage, msgID int64, tracer *store.Tracer, rootSpan *store.SpanBuilder) {
-	if m.aiSink == nil || !inst.AIEnabled {
+func (m *Manager) deliverToAI(inst *Instance, msg provider.InboundMessage, p parsedMessage, msgID int64) {
+	settings := inst.AISettings()
+	if m.aiSink == nil || !settings.Enabled {
 		return
 	}
 	d := sink.Delivery{
-		BotDBID:   inst.DBID,
-		Provider:  inst.Provider,
-		Message:   msg,
-		SeqID:     msgID,
-		MsgType:   p.msgType,
-		Content:   p.content,
-		AIEnabled: true,
-		AIModel:   inst.AIModel,
-		Tracer:    tracer,
-		RootSpan:  rootSpan,
+		TypingManaged: true,
+		BotDBID:       inst.DBID,
+		Provider:      inst.Provider,
+		Message:       msg,
+		SeqID:         msgID,
+		MsgType:       p.msgType,
+		Content:       p.content,
+		AIEnabled:     true,
+		AIModel:       settings.Model,
 	}
 	defer func() {
 		if r := recover(); r != nil {
@@ -673,13 +617,10 @@ func (m *Manager) deliverToAI(inst *Instance, msg provider.InboundMessage, p par
 	m.aiSink.Handle(d)
 }
 
-// processMedia handles media items:
-//   - With storage (S3/FS): download → store → set URL to storage
-//   - Without storage: set URL to Hub CDN proxy endpoint
 func (m *Manager) processMedia(inst *Instance, msg *provider.InboundMessage) map[int]string {
 	ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
 	defer cancel()
-	silkKeys := map[int]string{} // index → raw SILK storage key
+	silkKeys := map[int]string{}
 	for i := range msg.Items {
 		item := &msg.Items[i]
 		if item.Media == nil || item.Media.EncryptQueryParam == "" {
@@ -691,7 +632,6 @@ func (m *Manager) processMedia(inst *Instance, msg *provider.InboundMessage) map
 			var err error
 
 			if item.Type == "voice" {
-				// Store raw SILK before decoding to WAV
 				rawSilk, rawErr := inst.Provider.DownloadMedia(ctx, item.Media)
 				if rawErr == nil && len(rawSilk) > 0 {
 					now := time.Now()
@@ -716,16 +656,15 @@ func (m *Manager) processMedia(inst *Instance, msg *provider.InboundMessage) map
 			key := fmt.Sprintf("%s/%d/%02d/%02d/%s_%d%s",
 				inst.DBID, now.Year(), now.Month(), now.Day(),
 				msg.ExternalID, i, ext)
-			url, err := m.storage.Put(ctx, key, ct, data)
+			u, err := m.storage.Put(ctx, key, ct, data)
 			if err != nil {
 				slog.Error("media store failed", "bot", inst.DBID, "key", key, "err", err)
 				continue
 			}
-			item.Media.URL = url
+			item.Media.URL = u
 			item.Media.StorageKey = key
 			item.Media.FileSize = int64(len(data))
 
-			// Video/image: also download thumbnail if available
 			if (item.Type == "video" || item.Type == "image") && item.Media.ThumbEQP != "" {
 				thumbData, err := inst.Provider.DownloadMedia(ctx, &provider.Media{
 					EncryptQueryParam: item.Media.ThumbEQP,
@@ -742,7 +681,6 @@ func (m *Manager) processMedia(inst *Instance, msg *provider.InboundMessage) map
 				}
 			}
 		} else {
-			// Fallback: proxy URL via Hub (no storage configured)
 			q := url.Values{}
 			q.Set("bot", inst.DBID)
 			q.Set("eqp", item.Media.EncryptQueryParam)
@@ -754,9 +692,7 @@ func (m *Manager) processMedia(inst *Instance, msg *provider.InboundMessage) map
 	return silkKeys
 }
 
-// downloadVoiceWithFallback tries SILK decode at 24kHz, then with item's SampleRate, then raw file.
 func (m *Manager) downloadVoiceWithFallback(ctx context.Context, inst *Instance, item *provider.MessageItem) ([]byte, error) {
-	// Try 1: SILK decode at 24kHz (most common)
 	data, err := inst.Provider.DownloadVoice(ctx, item.Media, 24000)
 	if err == nil {
 		slog.Info("voice decoded", "rate", 24000)
@@ -764,7 +700,6 @@ func (m *Manager) downloadVoiceWithFallback(ctx context.Context, inst *Instance,
 	}
 	slog.Warn("voice decode 24kHz failed, trying fallback", "err", err)
 
-	// Try 2: SILK decode at 16kHz
 	data, err = inst.Provider.DownloadVoice(ctx, item.Media, 16000)
 	if err == nil {
 		slog.Info("voice decoded", "rate", 16000)
@@ -772,12 +707,10 @@ func (m *Manager) downloadVoiceWithFallback(ctx context.Context, inst *Instance,
 	}
 	slog.Warn("voice decode 16kHz failed, storing raw", "err", err)
 
-	// Try 3: store raw file (SILK or whatever format)
 	data, err = inst.Provider.DownloadMedia(ctx, item.Media)
 	if err != nil {
 		return nil, err
 	}
-	// Change extension to .silk since we couldn't decode
 	item.Type = "file"
 	slog.Info("voice stored as raw file")
 	return data, nil
@@ -809,34 +742,4 @@ func mediaContentType(itemType string) string {
 	default:
 		return "application/octet-stream"
 	}
-}
-
-
-func convertRelayItem(item provider.MessageItem) relay.MessageItem {
-	ri := relay.MessageItem{
-		Type:     item.Type,
-		Text:     item.Text,
-		FileName: item.FileName,
-	}
-	if item.Media != nil {
-		ri.Media = &relay.Media{
-			URL:         item.Media.URL,
-			EQP:         item.Media.EncryptQueryParam,
-			AESKey:      item.Media.AESKey,
-			FileSize:    item.Media.FileSize,
-			MediaType:   item.Media.MediaType,
-			PlayTime:    item.Media.PlayTime,
-			PlayLength:  item.Media.PlayLength,
-			ThumbWidth:  item.Media.ThumbWidth,
-			ThumbHeight: item.Media.ThumbHeight,
-		}
-	}
-	if item.RefMsg != nil {
-		refItem := convertRelayItem(item.RefMsg.Item)
-		ri.RefMsg = &relay.RefMsg{
-			Title: item.RefMsg.Title,
-			Item:  refItem,
-		}
-	}
-	return ri
 }

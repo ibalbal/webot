@@ -19,6 +19,7 @@ type Envelope struct {
 // BotEvent is the common payload for bot-scoped push events.
 type BotEvent struct {
 	BotID   string `json:"bot_id"`
+	Status  string `json:"status,omitempty"`
 	TraceID string `json:"trace_id,omitempty"`
 }
 

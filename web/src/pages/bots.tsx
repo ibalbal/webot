@@ -3,6 +3,7 @@ import { useNavigate, Link } from "react-router-dom";
 import QRCode from "qrcode";
 import { Button } from "../components/ui/button";
 import { Card, CardContent } from "../components/ui/card";
+import { Badge } from "../components/ui/badge";
 import {
   Plus,
   Trash2,
@@ -18,7 +19,7 @@ import {
   Wifi,
   WifiOff,
 } from "lucide-react";
-import { api, botDisplayName } from "../lib/api";
+import { api, botDisplayName, type Bot } from "../lib/api";
 import { useBots, useDeleteBot, useReconnectBot } from "@/hooks/use-bots";
 import {
   Dialog,
@@ -57,7 +58,6 @@ export function BotsPage() {
   const bindWsRef = useRef<WebSocket | null>(null);
   const bindTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
 
-  // Cleanup WS/timer when dialog closes or component unmounts
   useEffect(() => {
     return () => {
       if (bindTimerRef.current) clearTimeout(bindTimerRef.current);
@@ -99,11 +99,8 @@ export function BotsPage() {
           settled = true;
           ws.close();
           setBinding(false);
-          navigate(
-            data.is_new && data.bot_id
-              ? `/dashboard/onboarding?bot_id=${data.bot_id}`
-              : "/dashboard/accounts",
-          );
+          void refetch();
+          navigate(data.bot_id ? `/dashboard/accounts/${data.bot_id}` : "/dashboard/accounts");
         }
       }
     };
@@ -125,10 +122,12 @@ export function BotsPage() {
 
   return (
     <div className="space-y-6">
-      <div className="flex items-start justify-between gap-4">
+      <div className="flex items-start justify-between gap-4 flex-wrap">
         <div>
           <h1 className="text-2xl font-bold tracking-tight">账号管理</h1>
-          <p className="text-sm text-muted-foreground mt-0.5">管理你的微信账号。</p>
+          <p className="text-sm text-muted-foreground mt-0.5">
+            管理已绑定的微信账号、菜单策略、技能开关与发送任务。
+          </p>
         </div>
         <div className="flex items-center gap-2 shrink-0">
           <Button variant="outline" onClick={() => refetch()} disabled={loading}>
@@ -150,7 +149,7 @@ export function BotsPage() {
             <DialogContent className="sm:max-w-md max-h-[90vh] overflow-y-auto">
               <DialogHeader className="text-left">
                 <DialogTitle className="text-xl">扫码登录</DialogTitle>
-                <DialogDescription>使用微信扫码登录。</DialogDescription>
+                <DialogDescription>使用微信扫码绑定新账号。</DialogDescription>
               </DialogHeader>
               <div className="flex flex-col items-center justify-center gap-8 py-12">
                 <div className="relative group">
@@ -168,7 +167,7 @@ export function BotsPage() {
                 <div className="text-center space-y-2">
                   <p className="font-bold text-lg">{bindStatus}</p>
                   <p className="text-xs text-muted-foreground max-w-[240px] mx-auto leading-relaxed">
-                    登录成功后即可使用。
+                    登录成功后即可配置菜单和技能。
                   </p>
                 </div>
               </div>
@@ -195,7 +194,7 @@ export function BotsPage() {
                 <BotIcon className="h-10 w-10 text-primary/40" />
               </div>
               <h3 className="text-xl font-bold">还没有账号</h3>
-              <p className="text-muted-foreground mt-2 max-w-sm">添加你的第一个微信账号。</p>
+              <p className="text-muted-foreground mt-2 max-w-sm">扫码添加你的第一个微信账号。</p>
               <Button
                 variant="outline"
                 className="mt-8 h-11 px-8 rounded-full"
@@ -222,7 +221,7 @@ function QrCanvas({ url }: { url: string }) {
   return <canvas ref={ref} className="block rounded-lg" />;
 }
 
-function BotInstanceCard({ bot, onRebind }: { bot: any; onRebind: () => void }) {
+function BotInstanceCard({ bot, onRebind }: { bot: Bot; onRebind: () => void }) {
   const { toast } = useToast();
   const { confirm, ConfirmDialog } = useConfirm();
   const deleteMutation = useDeleteBot();
@@ -234,7 +233,7 @@ function BotInstanceCard({ bot, onRebind }: { bot: any; onRebind: () => void }) 
     if (action === "delete") {
       const ok = await confirm({
         title: "删除确认",
-        description: "确定要删除此账号？相关转发规则将停止工作。",
+        description: "确定要删除此账号？相关的技能响应和连接将停止。",
         confirmText: "删除",
         variant: "destructive",
       });
@@ -257,7 +256,6 @@ function BotInstanceCard({ bot, onRebind }: { bot: any; onRebind: () => void }) 
     <Card className="group flex flex-col border-border/50 hover:border-primary/20 hover:shadow-lg transition-all duration-200">
       {ConfirmDialog}
       <CardContent className="p-5 flex-1 space-y-4">
-        {/* Header row */}
         <div className="flex items-start justify-between gap-2">
           <div className="flex items-center gap-3 min-w-0">
             <div
@@ -306,8 +304,17 @@ function BotInstanceCard({ bot, onRebind }: { bot: any; onRebind: () => void }) 
           </DropdownMenu>
         </div>
 
-        {/* Stats row */}
-        <div className="flex items-center gap-4">
+        <div className="flex items-center gap-2 flex-wrap">
+          {bot.ai_enabled && (
+            <Badge variant="secondary" className="text-[10px]">
+              AI 回复
+            </Badge>
+          )}
+          {bot.ai_control_enabled && (
+            <Badge variant="outline" className="text-[10px] border-primary/40 text-primary">
+              AI 控制
+            </Badge>
+          )}
           <div className="flex items-center gap-1.5 text-xs text-muted-foreground">
             <MessageCircle className="h-3.5 w-3.5" />
             <span>{bot.msg_count ?? 0} 消息</span>
@@ -320,7 +327,6 @@ function BotInstanceCard({ bot, onRebind }: { bot: any; onRebind: () => void }) 
           ) : null}
         </div>
 
-        {/* Session expired warning */}
         {bot.status === "session_expired" ? (
           <div className="rounded-lg bg-destructive/5 border border-destructive/10 p-3">
             <div className="flex items-start gap-2">
@@ -343,11 +349,10 @@ function BotInstanceCard({ bot, onRebind }: { bot: any; onRebind: () => void }) 
         ) : null}
       </CardContent>
 
-      {/* Slim footer: meta info + navigate link */}
       <div className="mx-5 mb-5 pt-3 border-t border-border/40 flex items-center justify-between">
         <div className="flex items-center gap-1.5 text-xs text-muted-foreground/60">
           <Cpu className="h-3 w-3 shrink-0" />
-          <span className="capitalize">{bot.provider || "未知"}</span>
+          <span className="capitalize">{bot.provider || "ilink"}</span>
           <span className="mx-0.5 opacity-40">·</span>
           <span className="font-mono">{bot.id.slice(0, 8)}</span>
         </div>
@@ -355,7 +360,7 @@ function BotInstanceCard({ bot, onRebind }: { bot: any; onRebind: () => void }) 
           to={`/dashboard/accounts/${bot.id}`}
           className="flex items-center gap-1 text-xs text-muted-foreground hover:text-primary transition-colors group/link"
         >
-          <span>查看详情</span>
+          <span>管理账号</span>
           <ArrowUpRight className="h-3 w-3 group-hover/link:translate-x-0.5 group-hover/link:-translate-y-0.5 transition-transform duration-200" />
         </Link>
       </div>

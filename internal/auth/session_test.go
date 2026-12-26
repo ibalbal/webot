@@ -1,20 +1,16 @@
 package auth
 
 import (
-	"os"
+	"path/filepath"
 	"testing"
 
 	"github.com/openilink/openilink-hub/internal/store"
-	"github.com/openilink/openilink-hub/internal/store/postgres"
+	"github.com/openilink/openilink-hub/internal/store/sqlite"
 )
 
 func testDB(t *testing.T) store.Store {
 	t.Helper()
-	dsn := os.Getenv("DATABASE_URL")
-	if dsn == "" {
-		t.Skip("DATABASE_URL not set, skipping integration test")
-	}
-	db, err := postgres.Open(dsn)
+	db, err := sqlite.Open(filepath.Join(t.TempDir(), "auth.db"))
 	if err != nil {
 		t.Fatalf("open database: %v", err)
 	}
@@ -63,22 +59,22 @@ func TestSessionCreateValidateDelete(t *testing.T) {
 }
 
 func TestSessionStoreSetGet(t *testing.T) {
-	store := NewSessionStore()
+	s := NewSessionStore()
 
-	store.Set("key1", nil)
-	data := store.Get("key1")
+	s.Set("key1", nil)
+	data := s.Get("key1")
 	if data != nil {
 		t.Error("expected nil data")
 	}
 
 	// Get consumes the entry
-	data = store.Get("key1")
+	data = s.Get("key1")
 	if data != nil {
 		t.Error("second get should return nil (consumed)")
 	}
 
 	// Non-existent key
-	data = store.Get("nonexistent")
+	data = s.Get("nonexistent")
 	if data != nil {
 		t.Error("expected nil for missing key")
 	}

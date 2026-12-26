@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"log/slog"
+	"net/http"
 	"sync"
 	"sync/atomic"
 
@@ -13,8 +14,8 @@ import (
 	"strings"
 	"time"
 
-	ilink "github.com/openilink/openilink-sdk-go"
 	"github.com/openilink/openilink-hub/internal/provider"
+	ilink "github.com/openilink/openilink-sdk-go"
 	"github.com/youthlin/silk"
 )
 
@@ -37,11 +38,13 @@ type syncState struct {
 }
 
 type Provider struct {
-	client *ilink.Client
-	creds  Credentials
-	cancel context.CancelFunc
-	status atomic.Value
-	mu     sync.Mutex
+	client   *ilink.Client
+	creds    Credentials
+	cancel   context.CancelFunc
+	status   atomic.Value
+	mu       sync.Mutex
+	healthMu sync.RWMutex
+	health   provider.Health
 }
 
 func (p *Provider) Name() string { return "ilink" }
@@ -60,9 +63,11 @@ func (p *Provider) Start(ctx context.Context, opts provider.StartOptions) error 
 		return err
 	}
 	p.creds = creds
+	p.resetHealth()
 
 	clientOpts := []ilink.Option{
 		ilink.WithSILKDecoder(decodeSILK),
+		ilink.WithHTTPClient(sendResponseClient{client: &http.Client{}}),
 	}
 	if creds.BaseURL != "" {
 		clientOpts = append(clientOpts, ilink.WithBaseURL(creds.BaseURL))
@@ -102,7 +107,9 @@ func (p *Provider) Start(ctx context.Context, opts provider.StartOptions) error 
 				}
 			},
 			OnError: func(err error) {
-				slog.Warn("ilink monitor error", "err", err)
+				code := pollErrorCode(err)
+				p.pollFailed(code)
+				slog.Warn("ilink monitor error", "kind", code)
 			},
 			OnSessionExpired: func() {
 				slog.Error("ilink session expired")
@@ -112,8 +119,8 @@ func (p *Provider) Start(ctx context.Context, opts provider.StartOptions) error 
 				}
 			},
 			OnResponse: func(resp *ilink.GetUpdatesResp) {
-				if raw := resp.RawResponse(); raw != nil {
-					lastRawBody = raw.Body
+				if p.observePollResponse(resp) {
+					lastRawBody = resp.RawResponse().Body
 				}
 			},
 		})
@@ -122,7 +129,7 @@ func (p *Provider) Start(ctx context.Context, opts provider.StartOptions) error 
 		if p.Status() != "session_expired" {
 			var newStatus string
 			if err != nil && err != context.Canceled {
-				slog.Error("ilink monitor stopped", "err", err)
+				slog.Error("ilink monitor stopped", "kind", pollErrorCode(err))
 				newStatus = "error"
 			} else {
 				newStatus = "disconnected"
@@ -153,7 +160,7 @@ func (p *Provider) Send(ctx context.Context, msg provider.OutboundMessage) (stri
 	}
 
 	slog.Info("send", "recipient", recipient, "has_data", len(msg.Data) > 0,
-		"file", msg.FileName, "text_len", len(msg.Text), "context_token", msg.ContextToken)
+		"file", msg.FileName, "text_len", len(msg.Text), "has_context", msg.ContextToken != "")
 
 	// Media send
 	if len(msg.Data) > 0 && msg.FileName != "" {

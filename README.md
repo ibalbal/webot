@@ -4,11 +4,15 @@
 
 <div align="center">
 
-<picture>
-  <source media="(prefers-color-scheme: dark)" srcset="https://raw.githubusercontent.com/openilink/openilink.com/main/brand/logo-white.svg">
-  <source media="(prefers-color-scheme: light)" srcset="https://raw.githubusercontent.com/openilink/openilink.com/main/brand/logo-black.svg">
-  <img alt="OpeniLink Hub" src="https://raw.githubusercontent.com/openilink/openilink.com/main/brand/logo-white.svg" width="360" />
-</picture>
+<h1>webot</h1>
+
+基于 [OpeniLink Hub](https://github.com/openilink/openilink-hub) 的二次开发。保留官方 iLink 协议接入、上游许可证和版权声明。
+
+> 本地二开版暂未发布远程一键安装脚本或镜像；运行本分支的webot请使用[本分支构建和回退说明](docs/webot-build-release.md)。下文保留的官方安装脚本、镜像及发行链接对应上游版本，不包含本分支新增的发送队列、共享限流和任务管理页面。
+
+本地电脑部署到3.2：`sh scripts/deploy-remote.sh`（默认root@10.10.3.2，独立/opt/webot）。
+
+本分支一键部署：在已安装Docker的服务器/NAS执行 `sh deploy.sh`；配置和升级边界见[部署说明](docs/webot-build-release.md#一键docker部署服务器nas)。
 
 <br><br>
 
@@ -395,6 +399,7 @@ go build -o oih .
 |------|--------|------|
 | `LISTEN` | `:9800` | 监听地址 |
 | `DATABASE_URL` | SQLite | 不设就用 SQLite，设 `postgres://...` 切 PostgreSQL |
+| `OIH_DATA_DIR` | 系统默认目录 | 指定独立的数据目录，便于本地测试与多实例隔离 |
 | `RP_ORIGIN` | `http://localhost:9800` | 站点地址，必须和浏览器访问的一样 |
 | `RP_ID` | `localhost` | WebAuthn RP ID，填域名 |
 | `SECRET` | `change-me-in-production` | 服务端密钥，**生产必须改** |

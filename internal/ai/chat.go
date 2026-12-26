@@ -38,16 +38,20 @@ const maxImageBytes = 20 * 1024 * 1024 // 20MB max for base64 encoding
 
 const defaultBaseURL = "https://api.openai.com/v1"
 const defaultModel = "gpt-4o-mini"
+
+// Defaults are shared with configuration previews and the explicit connection test.
+const DefaultBaseURL = defaultBaseURL
+const DefaultModel = defaultModel
 const defaultMaxHistory = 20
 const MaxToolRounds = 5
 
 // Message supports text, tool_calls, and tool results.
 type Message struct {
 	Role       string     `json:"role"`
-	Content    any        `json:"content,omitempty"`     // string or null
-	ToolCalls  []toolCall `json:"tool_calls,omitempty"`  // assistant response
+	Content    any        `json:"content,omitempty"`      // string or null
+	ToolCalls  []toolCall `json:"tool_calls,omitempty"`   // assistant response
 	ToolCallID string     `json:"tool_call_id,omitempty"` // tool result
-	Name       string     `json:"name,omitempty"`        // tool result function name
+	Name       string     `json:"name,omitempty"`         // tool result function name
 }
 
 type toolCall struct {
@@ -74,9 +78,9 @@ type ToolFunction struct {
 }
 
 type chatRequest struct {
-	Model    string        `json:"model"`
+	Model    string    `json:"model"`
 	Messages []Message `json:"messages"`
-	Tools    []Tool        `json:"tools,omitempty"`
+	Tools    []Tool    `json:"tools,omitempty"`
 }
 
 type chatUsage struct {
@@ -150,8 +154,8 @@ type CompletionResult struct {
 // currentImages are pre-downloaded images for the current message.
 // resolver reads image data from storage for history messages (may be nil).
 // Returns text content or tool call requests.
-func Complete(ctx context.Context, cfg store.AIConfig, s store.MessageStore, channelID, sender, text string, tools []Tool, currentImages []ImageData, resolver MediaResolver) (*CompletionResult, error) {
-	messages := BuildMessages(ctx, cfg, s, channelID, sender, text, currentImages, resolver)
+func Complete(ctx context.Context, cfg store.AIConfig, s store.MessageStore, botID, sender, text string, tools []Tool, currentImages []ImageData, resolver MediaResolver) (*CompletionResult, error) {
+	messages := BuildMessages(ctx, cfg, s, botID, sender, text, currentImages, resolver)
 	return CompleteMessages(ctx, cfg, messages, tools)
 }
 
@@ -210,7 +214,7 @@ func ContinueWithToolResults(ctx context.Context, cfg store.AIConfig, messages [
 }
 
 // BuildMessages builds the conversation message list from history and the current message.
-func BuildMessages(ctx context.Context, cfg store.AIConfig, s store.MessageStore, channelID, sender, text string, currentImages []ImageData, resolver MediaResolver) []Message {
+func BuildMessages(ctx context.Context, cfg store.AIConfig, s store.MessageStore, botID, sender, text string, currentImages []ImageData, resolver MediaResolver) []Message {
 	maxHistory := cfg.MaxHistory
 	if maxHistory <= 0 {
 		maxHistory = defaultMaxHistory
@@ -221,7 +225,7 @@ func BuildMessages(ctx context.Context, cfg store.AIConfig, s store.MessageStore
 		messages = append(messages, Message{Role: "system", Content: cfg.SystemPrompt})
 	}
 
-	history, _ := s.ListChannelMessages(channelID, sender, maxHistory)
+	history, _ := s.ListMessagesBySender(botID, sender, maxHistory)
 	for i := len(history) - 1; i >= 0; i-- {
 		m := history[i]
 		if m.Direction == "inbound" {
@@ -357,10 +361,10 @@ func callAPI(ctx context.Context, baseURL, apiKey, model string, messages []Mess
 
 // reservedHeaders are HTTP headers that must not be overridden by custom config.
 var reservedHeaders = map[string]bool{
-	"authorization":    true,
-	"content-type":     true,
-	"content-length":   true,
-	"host":             true,
+	"authorization":     true,
+	"content-type":      true,
+	"content-length":    true,
+	"host":              true,
 	"transfer-encoding": true,
 }
 

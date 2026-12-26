@@ -21,35 +21,24 @@ type Config struct {
 	StorageSSL       bool
 	StoragePublicURL string
 	StoragePath      string // local filesystem path (used when S3 is not configured)
-
-	// OAuth providers
-	GitHubClientID     string
-	GitHubClientSecret string
-	LinuxDoClientID     string
-	LinuxDoClientSecret string
 }
 
 func Parse() *Config {
 	cfg := &Config{}
 	flag.StringVar(&cfg.ListenAddr, "listen", envOr("LISTEN", ":9800"), "listen address")
-	flag.StringVar(&cfg.DBPath, "db", envOr("DATABASE_URL", DefaultDBPath()), "database path or PostgreSQL URL")
+	flag.StringVar(&cfg.DBPath, "db", envOr("DATABASE_URL", DefaultDBPath()), "SQLite database path")
 	flag.StringVar(&cfg.RPOrigin, "origin", envOr("RP_ORIGIN", "http://localhost:9800"), "WebAuthn RP origin")
 	flag.StringVar(&cfg.RPID, "rpid", envOr("RP_ID", "localhost"), "WebAuthn RP ID")
-	flag.StringVar(&cfg.RPName, "rpname", envOr("RP_NAME", "OpeniLink Hub"), "WebAuthn RP display name")
+	flag.StringVar(&cfg.RPName, "rpname", envOr("RP_NAME", "webot"), "WebAuthn RP display name")
 	flag.StringVar(&cfg.Secret, "secret", envOr("SECRET", "change-me-in-production"), "server secret")
 	// Storage
 	cfg.StorageEndpoint = envOr("STORAGE_ENDPOINT", "")
 	cfg.StorageAccessKey = envOr("STORAGE_ACCESS_KEY", "")
 	cfg.StorageSecretKey = envOr("STORAGE_SECRET_KEY", "")
-	cfg.StorageBucket = envOr("STORAGE_BUCKET", "openilink")
+	cfg.StorageBucket = envOr("STORAGE_BUCKET", "webot")
 	cfg.StorageSSL = envOr("STORAGE_SSL", "") == "true"
 	cfg.StoragePublicURL = envOr("STORAGE_PUBLIC_URL", "")
 	cfg.StoragePath = envOr("STORAGE_PATH", "")
-	// OAuth
-	cfg.GitHubClientID = envOr("GITHUB_CLIENT_ID", "")
-	cfg.GitHubClientSecret = envOr("GITHUB_CLIENT_SECRET", "")
-	cfg.LinuxDoClientID = envOr("LINUXDO_CLIENT_ID", "")
-	cfg.LinuxDoClientSecret = envOr("LINUXDO_CLIENT_SECRET", "")
 	flag.Parse()
 	return cfg
 }

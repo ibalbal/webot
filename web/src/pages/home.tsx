@@ -4,26 +4,30 @@ import { Button } from "../components/ui/button";
 import { Card } from "../components/ui/card";
 import { HexagonBackground } from "../components/ui/hexagon-background";
 import { cn } from "../lib/utils";
-import { Bot, Webhook, Cable, Shield, Zap } from "lucide-react";
+import { Bot, Blocks, Crown, MonitorDot, Sparkles } from "lucide-react";
 import { useUser } from "@/hooks/use-auth";
 
 const features = [
-  { icon: Bot, title: "多账号管理", desc: "同时管理多个微信账号，独立运行、独立配置" },
+  { icon: Bot, title: "多账号托管", desc: "扫码绑定多个微信 Bot，独立配置菜单头尾、兜底策略与 AI 回复" },
   {
-    icon: Cable,
-    title: "消息转发",
-    desc: "通过 @提及 将消息转发到不同服务，支持 WebSocket 和 HTTP API",
+    icon: Blocks,
+    title: "可视化技能菜单",
+    desc: "统一编排内置技能、HTTP Webhook 与静态模板，支持关键词/斜杠/正则触发与在线模拟测试",
   },
   {
-    icon: Webhook,
-    title: "Webhook 推送",
-    desc: "收到消息自动推送到你的服务，支持自定义脚本中间件",
+    icon: Crown,
+    title: "会员、积分与卡密",
+    desc: "内置访客额度控制、VIP 到期管理、批量卡密生成兑换与调用流水审计",
   },
-  { icon: Zap, title: "AI 自动回复", desc: "内置 OpenAI 兼容的 AI 回复，按规则独立开关" },
   {
-    icon: Shield,
-    title: "安全沙箱",
-    desc: "脚本在安全沙箱中执行，5 秒超时、栈深限制、禁止危险 API",
+    icon: MonitorDot,
+    title: "远程 AI 控制",
+    desc: "直接通过微信远程驱动本机 Claude Code 或 Codex，支持只读/写入权限隔离与操作审批",
+  },
+  {
+    icon: Sparkles,
+    title: "全局 AI 对话",
+    desc: "支持 OpenAI 兼容模型服务，按账号独立开关与模型切换，作为未命中技能时的智能兜底",
   },
 ];
 
@@ -64,7 +68,7 @@ export function HomePage() {
               : "border border-white/5 bg-[linear-gradient(to_bottom,rgba(255,255,255,0.05),rgba(255,255,255,0.015))] py-3 shadow-[0_10px_30px_rgba(0,0,0,0.16)] backdrop-blur-md",
           )}
         >
-          <span className="text-base font-semibold tracking-tight">OpeniLink Hub</span>
+          <span className="text-base font-semibold tracking-tight">webot</span>
           <div className="flex items-center gap-3">
             {loggedIn ? (
               <Link to="/dashboard">
@@ -92,22 +96,16 @@ export function HomePage() {
       <main className="relative z-10 flex-1 space-y-8 pb-20 sm:space-y-10 sm:pb-24">
         {/* Hero */}
         <section className="mx-auto max-w-3xl px-6 py-20 text-center sm:px-8 sm:py-24 lg:py-28">
-          <h1 className="text-4xl font-bold tracking-tight sm:text-5xl">OpeniLink Hub</h1>
+          <h1 className="text-4xl font-bold tracking-tight sm:text-5xl">webot Skill Hub</h1>
           <p className="mt-5 text-base leading-8 text-muted-foreground sm:text-lg">
-            开源的微信 Bot 管理与消息中继平台。连接你的微信，通过 WebSocket、HTTP API 或 Webhook
-            接收和发送消息。
+            轻量级微信 Bot 技能中心与远程 AI 控制平台。扫码接入微信，编排技能菜单、管理会员卡密，并随时指挥本机 AI 助手。
           </p>
           <div className="mt-8 flex justify-center gap-4 sm:mt-10">
             <Link to={loggedIn ? "/dashboard" : "/login"}>
-              <Button size="lg" className="px-5 text-sm">
-                开始使用
+              <Button size="lg" className="px-6 text-sm">
+                {loggedIn ? "进入控制台" : "开始使用"}
               </Button>
             </Link>
-            <a href="https://github.com/openilink/openilink-hub" target="_blank" rel="noopener">
-              <Button variant="outline" size="lg" className="px-5 text-sm">
-                GitHub
-              </Button>
-            </a>
           </div>
         </section>
 
@@ -128,52 +126,10 @@ export function HomePage() {
             ))}
           </div>
         </section>
-
-        {/* How it works */}
-        <section className="mx-auto max-w-3xl px-6 pt-6 sm:px-8 sm:pt-8">
-          <h2 className="mb-10 text-center text-2xl font-semibold tracking-tight">工作流程</h2>
-          <div className="space-y-7 text-base">
-            {[
-              {
-                step: "1",
-                title: "扫码登录",
-                desc: "在 Hub 中扫码登录你的微信账号",
-              },
-              {
-                step: "2",
-                title: "创建转发规则",
-                desc: "创建转发规则，每条规则有独立的 API Key",
-              },
-              {
-                step: "3",
-                title: "接入集成",
-                desc: "通过 WebSocket 实时监听，HTTP API 轮询，或 Webhook 推送接收消息",
-              },
-            ].map((s) => (
-              <div key={s.step} className="flex items-start gap-4 sm:gap-5">
-                <span className="flex h-8 w-8 shrink-0 items-center justify-center rounded-full bg-primary text-sm font-bold text-primary-foreground sm:h-9 sm:w-9">
-                  {s.step}
-                </span>
-                <div className="space-y-1.5 pt-0.5">
-                  <p className="text-lg font-semibold tracking-tight">{s.title}</p>
-                  <p className="text-sm leading-7 text-muted-foreground sm:text-base">{s.desc}</p>
-                </div>
-              </div>
-            ))}
-          </div>
-        </section>
       </main>
 
       <footer className="relative z-10 border-t border-white/8 px-6 py-6 text-center text-sm text-muted-foreground sm:px-8">
-        <a
-          href="https://github.com/openilink/openilink-hub"
-          target="_blank"
-          rel="noopener"
-          className="hover:text-primary"
-        >
-          OpeniLink Hub
-        </a>
-        {" · "}开源微信消息平台
+        webot v2 · 微信技能与 AI 控制控制台
       </footer>
     </div>
   );

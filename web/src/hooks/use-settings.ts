@@ -9,24 +9,6 @@ export function usePasskeys() {
   });
 }
 
-export function useOAuthAccounts() {
-  return useQuery({
-    queryKey: queryKeys.oauthAccounts(),
-    queryFn: async () => (await api.oauthAccounts()) || [],
-  });
-}
-
-export function useOAuthProviders() {
-  return useQuery({
-    queryKey: queryKeys.oauthProviders(),
-    queryFn: async () => {
-      const data = await api.oauthProviders();
-      return data.providers as Array<{ name: string; display_name: string; type: string; key?: string }>;
-    },
-    staleTime: 5 * 60_000,
-  });
-}
-
 export function useDeletePasskey() {
   const qc = useQueryClient();
   return useMutation({
@@ -40,17 +22,6 @@ export function useRenamePasskey() {
   return useMutation({
     mutationFn: ({ id, name }: { id: string; name: string }) => api.renamePasskey(id, name),
     onSuccess: () => qc.invalidateQueries({ queryKey: queryKeys.passkeys() }),
-  });
-}
-
-export function useUnlinkOAuth() {
-  const qc = useQueryClient();
-  return useMutation({
-    mutationFn: (provider: string) => api.unlinkOAuth(provider),
-    onSuccess: () => {
-      qc.invalidateQueries({ queryKey: queryKeys.oauthAccounts() });
-      qc.invalidateQueries({ queryKey: queryKeys.user() });
-    },
   });
 }
 
@@ -72,8 +43,7 @@ export function useUpdateUsername() {
 export function useUpdateProfile() {
   const qc = useQueryClient();
   return useMutation({
-    mutationFn: (data: { display_name?: string; email?: string }) =>
-      api.updateProfile(data),
+    mutationFn: (data: { display_name?: string; email?: string }) => api.updateProfile(data),
     onSuccess: () => qc.invalidateQueries({ queryKey: queryKeys.user() }),
   });
 }

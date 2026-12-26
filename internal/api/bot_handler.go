@@ -3,6 +3,7 @@ package api
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"log/slog"
@@ -11,10 +12,12 @@ import (
 	"strings"
 	"time"
 
-	ilinkProvider "github.com/openilink/openilink-hub/internal/provider/ilink"
 	"github.com/openilink/openilink-hub/internal/auth"
-	"github.com/openilink/openilink-hub/internal/store"
+	"github.com/openilink/openilink-hub/internal/messaging"
 	"github.com/openilink/openilink-hub/internal/provider"
+	ilinkProvider "github.com/openilink/openilink-hub/internal/provider/ilink"
+	"github.com/openilink/openilink-hub/internal/safehttp"
+	"github.com/openilink/openilink-hub/internal/store"
 )
 
 func (s *Server) handleListBots(w http.ResponseWriter, r *http.Request) {
@@ -35,6 +38,11 @@ func (s *Server) handleListBots(w http.ResponseWriter, r *http.Request) {
 		SendDisabledReason string          `json:"send_disabled_reason,omitempty"`
 		AIEnabled          bool            `json:"ai_enabled"`
 		AIModel            string          `json:"ai_model"`
+		AIControlEnabled   bool            `json:"ai_control_enabled"`
+		MenuHeader         string          `json:"menu_header"`
+		MenuFooter         string          `json:"menu_footer"`
+		FallbackMode       string          `json:"fallback_mode"`
+		FallbackReply      string          `json:"fallback_reply"`
 		MsgCount           int64           `json:"msg_count"`
 		ReminderHours      int             `json:"reminder_hours"`
 		LastMsgAt          *int64          `json:"last_msg_at,omitempty"`
@@ -52,15 +60,19 @@ func (s *Server) handleListBots(w http.ResponseWriter, r *http.Request) {
 	var result []botResp
 	for _, b := range bots {
 		status := b.Status
-		if inst, ok := s.BotManager.GetInstance(b.ID); ok {
-			status = inst.Status()
+		if s.BotManager != nil {
+			if inst, ok := s.BotManager.GetInstance(b.ID); ok {
+				status = inst.Status()
+			}
 		}
 		canSend, reason := checkSendStatus(status, freshTokens[b.ID])
 		extra := extractPublicCredentials(b.Provider, b.Credentials)
 		result = append(result, botResp{
 			ID: b.ID, Name: b.Name, DisplayName: b.DisplayName, Provider: b.Provider,
 			Status: status, CanSend: canSend, SendDisabledReason: reason,
-			AIEnabled: b.AIEnabled, AIModel: b.AIModel,
+			AIEnabled: b.AIEnabled, AIModel: b.AIModel, AIControlEnabled: b.AIControlEnabled,
+			MenuHeader: b.MenuHeader, MenuFooter: b.MenuFooter,
+			FallbackMode: b.FallbackMode, FallbackReply: b.FallbackReply,
 			MsgCount: b.MsgCount, ReminderHours: b.ReminderHours,
 			LastMsgAt: b.LastMsgAt, LastRemindedAt: b.LastRemindedAt,
 			CreatedAt: b.CreatedAt, Extra: extra,
@@ -88,7 +100,7 @@ func extractPublicCredentials(prov string, creds json.RawMessage) json.RawMessag
 	return nil
 }
 
-const contextTokenMaxAge = 24 * time.Hour
+const contextTokenMaxAge = messaging.ContextMaxAge
 
 // checkSendStatus is a pure function that determines send capability from pre-fetched data.
 func checkSendStatus(status string, hasFreshToken bool) (bool, string) {
@@ -115,7 +127,7 @@ func (s *Server) handleBindStart(w http.ResponseWriter, r *http.Request) {
 
 	sessionID, qrURL, err := ilinkProvider.StartBind(r.Context(), userID)
 	if err != nil {
-		jsonError(w, err.Error(), http.StatusBadGateway)
+		jsonError(w, err.Error(), sendErrorStatus(err))
 		return
 	}
 
@@ -246,8 +258,6 @@ func (s *Server) handleBindStatus(w http.ResponseWriter, r *http.Request) {
 					sendEvent("error", `{"message":"save failed"}`)
 					return
 				}
-				// Auto-create default channel for new bots only
-				s.Store.CreateChannel(bot.ID, "默认", "", nil, nil)
 			}
 
 			s.BotManager.StartBot(context.Background(), bot)
@@ -307,6 +317,10 @@ func (s *Server) handleUpdateBot(w http.ResponseWriter, r *http.Request) {
 		Name          *string `json:"name"`
 		DisplayName   *string `json:"display_name"`
 		ReminderHours *int    `json:"reminder_hours"`
+		MenuHeader    *string `json:"menu_header"`
+		MenuFooter    *string `json:"menu_footer"`
+		FallbackMode  *string `json:"fallback_mode"`
+		FallbackReply *string `json:"fallback_reply"`
 	}
 	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
 		jsonError(w, "invalid request", http.StatusBadRequest)
@@ -340,6 +354,28 @@ func (s *Server) handleUpdateBot(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
+	if req.MenuHeader != nil || req.MenuFooter != nil || req.FallbackMode != nil || req.FallbackReply != nil {
+		header := bot.MenuHeader
+		if req.MenuHeader != nil {
+			header = *req.MenuHeader
+		}
+		footer := bot.MenuFooter
+		if req.MenuFooter != nil {
+			footer = *req.MenuFooter
+		}
+		mode := bot.FallbackMode
+		if req.FallbackMode != nil {
+			mode = *req.FallbackMode
+		}
+		reply := bot.FallbackReply
+		if req.FallbackReply != nil {
+			reply = *req.FallbackReply
+		}
+		if err := s.Store.UpdateBotMenuConfig(botID, header, footer, mode, reply); err != nil {
+			jsonError(w, "update failed", http.StatusInternalServerError)
+			return
+		}
+	}
 	jsonOK(w)
 }
 
@@ -350,7 +386,6 @@ func (s *Server) handleStats(w http.ResponseWriter, r *http.Request) {
 		jsonError(w, "stats failed", http.StatusInternalServerError)
 		return
 	}
-	stats.ConnectedWS = s.Hub.ConnectedCount()
 	w.Header().Set("Content-Type", "application/json")
 	json.NewEncoder(w).Encode(stats)
 }
@@ -361,7 +396,6 @@ func (s *Server) handleAdminStats(w http.ResponseWriter, r *http.Request) {
 		jsonError(w, "stats failed", http.StatusInternalServerError)
 		return
 	}
-	stats.ConnectedWS = s.Hub.ConnectedCount()
 	w.Header().Set("Content-Type", "application/json")
 	json.NewEncoder(w).Encode(stats)
 }
@@ -398,18 +432,19 @@ func (s *Server) handleBotSend(w http.ResponseWriter, r *http.Request) {
 
 	msg, msgType, err := parseSendRequest(r)
 	if err != nil {
-		jsonError(w, err.Error(), http.StatusBadRequest)
+		jsonError(w, err.Error(), sendParseStatus(err))
 		return
 	}
 
-	// Auto-fill context_token from latest message if not provided
-	if msg.ContextToken == "" {
-		msg.ContextToken = s.Store.GetLatestContextToken(botID)
+	msg, err = messaging.ResolveOutbound(r.Context(), s.Store, botID, inst.Status(), msg)
+	if err != nil {
+		jsonError(w, err.Error(), sendErrorStatus(err))
+		return
 	}
 
 	clientID, err := inst.Send(r.Context(), msg)
 	if err != nil {
-		jsonError(w, err.Error(), http.StatusBadGateway)
+		writeSendError(w, err)
 		return
 	}
 
@@ -505,12 +540,24 @@ func parseSendRequest(r *http.Request) (provider.OutboundMessage, string, error)
 		if err := r.ParseMultipartForm(32 << 20); err != nil { // 32MB max
 			return provider.OutboundMessage{}, "", fmt.Errorf("parse multipart: %w", err)
 		}
+		if r.MultipartForm != nil {
+			defer r.MultipartForm.RemoveAll()
+		}
 		file, header, err := r.FormFile("file")
 		if err != nil {
 			return provider.OutboundMessage{}, "", fmt.Errorf("file required for multipart")
 		}
 		defer file.Close()
-		data, _ := io.ReadAll(file)
+		data, err := safehttp.ReadBody(file, messaging.MaxMediaBytes)
+		if err != nil {
+			if errors.Is(err, safehttp.ErrResponseTooLarge) {
+				return provider.OutboundMessage{}, "", messaging.ErrMediaTooLarge
+			}
+			return provider.OutboundMessage{}, "", err
+		}
+		if len(data) == 0 {
+			return provider.OutboundMessage{}, "", fmt.Errorf("empty media file")
+		}
 
 		msgType := detectMediaType(header.Filename, header.Header.Get("Content-Type"))
 
@@ -527,8 +574,12 @@ func parseSendRequest(r *http.Request) (provider.OutboundMessage, string, error)
 		Recipient string `json:"recipient"`
 		Text      string `json:"text"`
 	}
-	if err := json.NewDecoder(r.Body).Decode(&req); err != nil || req.Text == "" {
+	decoder := json.NewDecoder(r.Body)
+	if err := decoder.Decode(&req); err != nil || strings.TrimSpace(req.Text) == "" {
 		return provider.OutboundMessage{}, "", fmt.Errorf("text required")
+	}
+	if err := decoder.Decode(new(any)); err != io.EOF {
+		return provider.OutboundMessage{}, "", fmt.Errorf("request body must contain one JSON object")
 	}
 	return provider.OutboundMessage{
 		Recipient: req.Recipient,
@@ -555,13 +606,14 @@ func (s *Server) handleSetBotAI(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	if err := s.Store.UpdateBotAIEnabled(botID, req.Enabled); err != nil {
+	if s.BotManager != nil {
+		err = s.BotManager.UpdateBotAIEnabled(botID, req.Enabled)
+	} else {
+		err = s.Store.UpdateBotAIEnabled(botID, req.Enabled)
+	}
+	if err != nil {
 		jsonError(w, "update failed", http.StatusInternalServerError)
 		return
-	}
-	// Sync to in-memory instance so it takes effect immediately
-	if inst, ok := s.BotManager.GetInstance(botID); ok {
-		inst.AIEnabled = req.Enabled
 	}
 	jsonOK(w)
 }
@@ -585,12 +637,40 @@ func (s *Server) handleSetBotAIModel(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	if err := s.Store.UpdateBotAIModel(botID, req.Model); err != nil {
+	if s.BotManager != nil {
+		err = s.BotManager.UpdateBotAIModel(botID, req.Model)
+	} else {
+		err = s.Store.UpdateBotAIModel(botID, req.Model)
+	}
+	if err != nil {
 		jsonError(w, "update failed", http.StatusInternalServerError)
 		return
 	}
-	if s.BotManager != nil {
-		s.BotManager.SetBotAIModel(botID, req.Model)
+	jsonOK(w)
+}
+
+// PUT /api/bots/{id}/ai-control
+func (s *Server) handleSetBotAIControl(w http.ResponseWriter, r *http.Request) {
+	botID := r.PathValue("id")
+	userID := auth.UserIDFromContext(r.Context())
+
+	bot, err := s.Store.GetBot(botID)
+	if err != nil || bot.UserID != userID {
+		jsonError(w, "not found", http.StatusNotFound)
+		return
+	}
+
+	var req struct {
+		Enabled bool `json:"enabled"`
+	}
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+		jsonError(w, "invalid request", http.StatusBadRequest)
+		return
+	}
+
+	if err := s.Store.UpdateBotAIControlEnabled(botID, req.Enabled); err != nil {
+		jsonError(w, "update failed", http.StatusInternalServerError)
+		return
 	}
 	jsonOK(w)
 }

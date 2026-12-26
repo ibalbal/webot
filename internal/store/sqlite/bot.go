@@ -12,7 +12,9 @@ import (
 const botSelectCols = `id, user_id, name, display_name, provider, provider_id, status, credentials, sync_state,
 	msg_count, last_msg_at,
 	reminder_hours, last_reminded_at,
-	created_at, updated_at, ai_enabled, ai_model`
+	ai_enabled, ai_model, ai_control_enabled,
+	menu_header, menu_footer, fallback_mode, fallback_reply,
+	created_at, updated_at`
 
 func scanBot(scanner interface{ Scan(...any) error }) (*store.Bot, error) {
 	b := &store.Bot{}
@@ -20,7 +22,9 @@ func scanBot(scanner interface{ Scan(...any) error }) (*store.Bot, error) {
 	err := scanner.Scan(&b.ID, &b.UserID, &b.Name, &b.DisplayName, &b.Provider, &b.ProviderID, &b.Status,
 		&credStr, &syncStr, &b.MsgCount, &b.LastMsgAt,
 		&b.ReminderHours, &b.LastRemindedAt,
-		&b.CreatedAt, &b.UpdatedAt, &b.AIEnabled, &b.AIModel)
+		&b.AIEnabled, &b.AIModel, &b.AIControlEnabled,
+		&b.MenuHeader, &b.MenuFooter, &b.FallbackMode, &b.FallbackReply,
+		&b.CreatedAt, &b.UpdatedAt)
 	if err != nil {
 		return nil, err
 	}
@@ -37,17 +41,19 @@ func (db *DB) CreateBot(userID, name, provider, providerID string, credentials j
 	if credentials == nil {
 		credentials = json.RawMessage(`{}`)
 	}
+	now := db.now()
 	_, err := db.Exec(
-		`INSERT INTO bots (id, user_id, name, provider, provider_id, status, credentials)
-		 VALUES (?, ?, ?, ?, ?, 'connected', ?)`,
-		id, userID, name, provider, providerID, credentials,
+		`INSERT INTO bots (id, user_id, name, provider, provider_id, status, credentials, created_at, updated_at)
+		 VALUES (?, ?, ?, ?, ?, 'connected', ?, ?, ?)`,
+		id, userID, name, provider, providerID, string(credentials), now, now,
 	)
 	if err != nil {
 		return nil, err
 	}
 	return &store.Bot{
 		ID: id, UserID: userID, Name: name, Provider: provider, ProviderID: providerID,
-		Status: "connected", Credentials: credentials,
+		Status: "connected", Credentials: credentials, FallbackMode: "ai",
+		CreatedAt: now, UpdatedAt: now,
 	}, nil
 }
 
@@ -103,11 +109,11 @@ func (db *DB) UpdateBotCredentials(id, providerID string, credentials json.RawMe
 	now := db.now()
 	_, err := db.Exec(
 		"UPDATE bots SET credentials = ?, provider_id = ?, status = 'connected', sync_state = '{}', updated_at = ? WHERE id = ?",
-		credentials, providerID, now, id)
+		string(credentials), providerID, now, id)
 	if err != nil {
 		return err
 	}
-	db.Exec("UPDATE messages SET context_token = '' WHERE bot_id = ? AND context_token != '' AND created_at > ? - 86400", id, now)
+	_, _ = db.Exec("UPDATE messages SET context_token = '' WHERE bot_id = ? AND context_token != '' AND created_at > ? - 86400", id, now)
 	return nil
 }
 
@@ -127,7 +133,7 @@ func (db *DB) UpdateBotStatus(id, status string) error {
 }
 
 func (db *DB) UpdateBotSyncState(id string, syncState json.RawMessage) error {
-	_, err := db.Exec("UPDATE bots SET sync_state = ?, updated_at = ? WHERE id = ?", syncState, db.now(), id)
+	_, err := db.Exec("UPDATE bots SET sync_state = ?, updated_at = ? WHERE id = ?", string(syncState), db.now(), id)
 	return err
 }
 
@@ -180,6 +186,19 @@ func (db *DB) UpdateBotAIModel(id, model string) error {
 	return err
 }
 
+func (db *DB) UpdateBotAIControlEnabled(id string, enabled bool) error {
+	_, err := db.Exec("UPDATE bots SET ai_control_enabled = ?, updated_at = ? WHERE id = ?", enabled, db.now(), id)
+	return err
+}
+
+func (db *DB) UpdateBotMenuConfig(id, menuHeader, menuFooter, fallbackMode, fallbackReply string) error {
+	_, err := db.Exec(
+		"UPDATE bots SET menu_header = ?, menu_footer = ?, fallback_mode = ?, fallback_reply = ?, updated_at = ? WHERE id = ?",
+		menuHeader, menuFooter, fallbackMode, fallbackReply, db.now(), id,
+	)
+	return err
+}
+
 func (db *DB) DeleteBot(id string) error {
 	_, err := db.Exec("DELETE FROM bots WHERE id = ?", id)
 	return err
@@ -193,14 +212,12 @@ func (db *DB) CountBotsByUser(userID string) (int, error) {
 
 func (db *DB) GetAdminStats() (*store.AdminStats, error) {
 	s := &store.AdminStats{}
-	db.QueryRow(`SELECT COUNT(*), SUM(CASE WHEN status = 'active' THEN 1 ELSE 0 END) FROM users`).
+	_ = db.QueryRow(`SELECT COUNT(*), COALESCE(SUM(CASE WHEN status = 'active' THEN 1 ELSE 0 END), 0) FROM users`).
 		Scan(&s.TotalUsers, &s.ActiveUsers)
-	db.QueryRow(`SELECT COUNT(*), SUM(CASE WHEN status = 'connected' THEN 1 ELSE 0 END), SUM(CASE WHEN status = 'session_expired' THEN 1 ELSE 0 END) FROM bots`).
+	_ = db.QueryRow(`SELECT COUNT(*), COALESCE(SUM(CASE WHEN status = 'connected' THEN 1 ELSE 0 END), 0), COALESCE(SUM(CASE WHEN status = 'session_expired' THEN 1 ELSE 0 END), 0) FROM bots`).
 		Scan(&s.TotalBots, &s.OnlineBots, &s.ExpiredBots)
-	db.QueryRow(`SELECT COUNT(*) FROM channels`).Scan(&s.TotalChannels)
-	db.QueryRow(`SELECT COUNT(*), SUM(CASE WHEN direction = 'inbound' THEN 1 ELSE 0 END), SUM(CASE WHEN direction = 'outbound' THEN 1 ELSE 0 END) FROM messages`).
+	_ = db.QueryRow(`SELECT COUNT(*), COALESCE(SUM(CASE WHEN direction = 'inbound' THEN 1 ELSE 0 END), 0), COALESCE(SUM(CASE WHEN direction = 'outbound' THEN 1 ELSE 0 END), 0) FROM messages`).
 		Scan(&s.TotalMessages, &s.InboundMessages, &s.OutboundMessages)
-	db.QueryRow(`SELECT COUNT(*) FROM app_installations WHERE enabled = 1`).Scan(&s.TotalInstallations)
 	return s, nil
 }
 
@@ -209,15 +226,13 @@ func (db *DB) GetBotStats(userID string) (*store.BotStats, error) {
 	err := db.QueryRow(`
 		SELECT
 			COUNT(*),
-			SUM(CASE WHEN status = 'connected' THEN 1 ELSE 0 END),
+			COALESCE(SUM(CASE WHEN status = 'connected' THEN 1 ELSE 0 END), 0),
 			COALESCE(SUM(msg_count), 0)
 		FROM bots WHERE user_id = ?`, userID,
 	).Scan(&s.TotalBots, &s.OnlineBots, &s.TotalMessages)
 	if err != nil {
 		return nil, err
 	}
-	db.QueryRow(`SELECT COUNT(*) FROM channels WHERE bot_id IN (SELECT id FROM bots WHERE user_id = ?)`, userID).Scan(&s.TotalChannels)
-	db.QueryRow(`SELECT COUNT(*) FROM app_installations WHERE enabled = 1 AND bot_id IN (SELECT id FROM bots WHERE user_id = ?)`, userID).Scan(&s.TotalInstallations)
 	return s, nil
 }
 
@@ -248,7 +263,7 @@ func (db *DB) ListRecentContacts(botID string, limit int) ([]store.RecentContact
 
 func (db *DB) LastActivityAt(userID string) *time.Time {
 	var epoch *int64
-	db.QueryRow(`SELECT MAX(last_msg_at) FROM bots WHERE user_id = ?`, userID).Scan(&epoch)
+	_ = db.QueryRow(`SELECT MAX(last_msg_at) FROM bots WHERE user_id = ?`, userID).Scan(&epoch)
 	if epoch == nil {
 		return nil
 	}
@@ -265,16 +280,16 @@ func (db *DB) BatchHasFreshContextToken(botIDs []string, maxAge time.Duration) m
 	secs := int(maxAge.Seconds())
 
 	placeholders := make([]string, len(botIDs))
-	args := make([]any, 0, len(botIDs)+1)
-	args = append(args, secs)
+	args := make([]any, 0, len(botIDs)+2)
 	for i, id := range botIDs {
 		placeholders[i] = "?"
 		args = append(args, id)
 	}
+	args = append(args, db.now(), secs)
 
 	rows, err := db.Query(
 		"SELECT DISTINCT bot_id FROM messages WHERE bot_id IN ("+strings.Join(placeholders, ",")+") AND context_token != '' AND created_at > ? - ?",
-		append(append(args[1:], db.now()), args[0])...,
+		args...,
 	)
 	if err != nil {
 		return result
@@ -282,7 +297,7 @@ func (db *DB) BatchHasFreshContextToken(botIDs []string, maxAge time.Duration) m
 	defer rows.Close()
 	for rows.Next() {
 		var id string
-		rows.Scan(&id)
+		_ = rows.Scan(&id)
 		result[id] = true
 	}
 	return result

@@ -7,16 +7,10 @@ type Store interface {
 	UserStore
 	BotStore
 	MessageStore
-	ChannelStore
-	AppStore
-	RegistryStore
-	PluginStore
-	TraceStore
 	CredentialStore
-	OAuthStore
 	ConfigStore
-	WebhookLogStore
-	AppLogStore
 	SessionStore
+	SkillStore
+	RouterSampleStore
 	io.Closer
 }

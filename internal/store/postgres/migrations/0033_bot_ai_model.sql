@@ -1,2 +1,0 @@
--- +goose Up
-ALTER TABLE bots ADD COLUMN IF NOT EXISTS ai_model TEXT NOT NULL DEFAULT '';

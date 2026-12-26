@@ -3,8 +3,16 @@ package provider
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"sync"
 )
+
+// ErrSendRejected means the upstream explicitly refused this message.
+// Other send errors can have an uncertain delivery outcome.
+var ErrSendRejected = errors.New("upstream rejected message")
+
+// ErrSendNotStarted is returned only before calling the protocol transport.
+var ErrSendNotStarted = errors.New("send not started")
 
 // Provider abstracts a messaging bot connection (iLink, future providers, etc.).
 type Provider interface {

@@ -1,30 +1,26 @@
 import { Outlet, useNavigate, Link, useLocation } from "react-router-dom";
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useState } from "react";
 import { useUser } from "@/hooks/use-auth";
 import { useBots } from "@/hooks/use-bots";
 import { useAuthStore } from "@/stores/auth-store";
-import logoBlack from "@/assets/logo-black.svg";
-import logoWhite from "@/assets/logo-white.svg";
 import iconBlack from "@/assets/icon-black.svg";
 import iconWhite from "@/assets/icon-white.svg";
 import {
   LogOut,
-  Github,
   Bot,
-  ShieldCheck,
   Sun,
   Moon,
   ChevronsUpDown,
-  Zap,
   Settings2,
-  Search,
   MonitorDot,
-  Puzzle,
   Circle,
   House,
-  Code2,
   ShieldAlert,
   X,
+  Blocks,
+  Crown,
+  LayoutDashboard,
+  Users,
 } from "lucide-react";
 import { api, botDisplayName } from "../lib/api";
 import { useTheme } from "../lib/theme";
@@ -67,7 +63,6 @@ import {
 } from "@/components/ui/breadcrumb";
 import { Separator } from "@/components/ui/separator";
 import { Button } from "@/components/ui/button";
-import { Input } from "@/components/ui/input";
 import { Tooltip, TooltipContent, TooltipProvider, TooltipTrigger } from "@/components/ui/tooltip";
 import * as React from "react";
 
@@ -76,32 +71,29 @@ function SidebarLogo() {
   const { resolvedTheme } = useTheme();
   const isDark = resolvedTheme === "dark";
   return open ? (
-    <img src={isDark ? logoWhite : logoBlack} alt="OpeniLink" className="h-7 w-auto" />
+    <span className="flex items-center gap-2.5">
+      <img src={isDark ? iconWhite : iconBlack} alt="" className="size-7" />
+      <span className="text-xl font-semibold tracking-tight">webot</span>
+    </span>
   ) : (
-    <img src={isDark ? iconWhite : iconBlack} alt="OpeniLink" className="size-7" />
+    <img src={isDark ? iconWhite : iconBlack} alt="webot" className="size-7" />
   );
 }
 
 const BREADCRUMB_LABELS: Record<string, string> = {
-  accounts: "账号管理",
-  apps: "应用",
   overview: "概览",
-  settings: "设置",
+  accounts: "账号管理",
+  skills: "技能菜单",
+  customers: "会员与卡密",
+  "ai-control": "AI 控制",
+  "send-jobs": "发送任务",
+  settings: "系统设置",
   profile: "个人资料",
-  security: "安全",
+  security: "安全认证",
+  ai: "AI 模型",
   admin: "系统管理",
   users: "用户管理",
-  reviews: "审核中心",
-  traces: "消息追踪",
-  developer: "开发者",
-  install: "安装应用",
-  console: "控制台",
-  onboarding: "引导",
 };
-
-// Intermediate-only segments that are NOT standalone routes.
-// These are skipped in breadcrumbs when followed by a dynamic ID.
-const BREADCRUMB_SKIP = new Set(["apps", "install"]);
 
 const statusColors: Record<string, string> = {
   connected: "text-green-500 fill-green-500",
@@ -113,21 +105,7 @@ const statusColors: Record<string, string> = {
 function LayoutHeader() {
   const location = useLocation();
   const { resolvedTheme, setTheme } = useTheme();
-  const searchRef = useRef<HTMLInputElement>(null);
 
-  useEffect(() => {
-    const handleKeyDown = (e: KeyboardEvent) => {
-      if (e.key === "k" && (e.metaKey || e.ctrlKey)) {
-        e.preventDefault();
-        searchRef.current?.focus();
-      }
-    };
-    document.addEventListener("keydown", handleKeyDown);
-    return () => document.removeEventListener("keydown", handleKeyDown);
-  }, []);
-
-  // Build breadcrumbs from path, skipping segments that are intermediate
-  // parts of a compound route (e.g. "apps" in /accounts/:id/apps/:iid).
   const rawSegments = location.pathname
     .split("/")
     .filter((s) => Boolean(s) && s !== "dashboard" && s !== "overview");
@@ -135,10 +113,6 @@ function LayoutHeader() {
   for (let i = 0; i < rawSegments.length; i++) {
     const segment = rawSegments[i];
     const path = `/dashboard/${rawSegments.slice(0, i + 1).join("/")}`;
-    // Skip intermediate-only segments (e.g. "apps" in /accounts/:id/apps/:iid)
-    if (BREADCRUMB_SKIP.has(segment) && i > 0 && i < rawSegments.length - 1) {
-      continue;
-    }
     let label = BREADCRUMB_LABELS[segment] || segment;
     if (segment.length > 20) label = "详情";
     breadcrumbs.push({ label, path, isLast: i === rawSegments.length - 1 });
@@ -188,25 +162,14 @@ function LayoutHeader() {
       </div>
 
       <TooltipProvider>
-        <div className="flex items-center gap-3">
-          <div className="hidden lg:flex relative items-center group">
-            <Search className="absolute left-3 size-3.5 text-muted-foreground group-focus-within:text-primary transition-colors z-10" />
-            <Input
-              ref={searchRef}
-              aria-label="搜索"
-              placeholder="搜索..."
-              className="h-9 w-56 pl-9 pr-14 focus:w-72 transition-all duration-200 bg-muted/40 border-border/50"
-            />
-            <kbd className="absolute right-2.5 pointer-events-none flex h-5 items-center gap-0.5 rounded border border-border/50 bg-muted px-1.5 text-[10px] font-medium text-muted-foreground group-focus-within:hidden">
-              ⌘K
-            </kbd>
-          </div>
+        <div className="flex items-center gap-2">
           <Tooltip>
             <TooltipTrigger asChild>
               <Button
                 variant="ghost"
                 size="icon"
                 className="h-9 w-9"
+                aria-label="切换外观主题"
                 onClick={() => setTheme(resolvedTheme === "dark" ? "light" : "dark")}
               >
                 {resolvedTheme === "dark" ? (
@@ -217,29 +180,6 @@ function LayoutHeader() {
               </Button>
             </TooltipTrigger>
             <TooltipContent>切换外观主题</TooltipContent>
-          </Tooltip>
-          <Tooltip>
-            <TooltipTrigger asChild>
-              <Button variant="ghost" size="icon" className="h-9 w-9" asChild>
-                <a
-                  href="https://github.com/openilink/openilink-hub"
-                  target="_blank"
-                  rel="noopener noreferrer"
-                >
-                  <Github className="h-4 w-4" />
-                </a>
-              </Button>
-            </TooltipTrigger>
-            <TooltipContent>GitHub 项目</TooltipContent>
-          </Tooltip>
-          <Tooltip>
-            <TooltipTrigger asChild>
-              <Button variant="ghost" size="icon" className="h-9 w-9 relative">
-                <Zap className="h-4 w-4 text-yellow-500 fill-yellow-500/20" />
-                <span className="absolute top-2 right-2 size-2 bg-primary rounded-full border-2 border-background animate-pulse" />
-              </Button>
-            </TooltipTrigger>
-            <TooltipContent>活动</TooltipContent>
           </Tooltip>
         </div>
       </TooltipProvider>
@@ -255,11 +195,18 @@ function SecurityBanner() {
       <ShieldAlert className="h-4 w-4 text-amber-500 shrink-0" />
       <span className="text-amber-700 dark:text-amber-400">
         您的账号尚未设置密码或绑定通行密钥，登出后可能无法再次登录。
-        <Link to="/dashboard/settings/security" className="underline font-medium ml-1 hover:no-underline">
+        <Link
+          to="/dashboard/settings/security"
+          className="underline font-medium ml-1 hover:no-underline"
+        >
           前往设置
         </Link>
       </span>
-      <button onClick={() => setDismissed(true)} className="ml-auto text-amber-500/60 hover:text-amber-500">
+      <button
+        onClick={() => setDismissed(true)}
+        className="ml-auto text-amber-500/60 hover:text-amber-500"
+        aria-label="关闭提醒"
+      >
         <X className="h-3.5 w-3.5" />
       </button>
     </div>
@@ -278,14 +225,15 @@ export function Layout() {
   }, [isError, navigate]);
 
   useEffect(() => {
-    api.info().then((data) => setVersion(data.version || "")).catch(() => {});
+    api
+      .info()
+      .then((data) => setVersion(data.version || ""))
+      .catch(() => {});
   }, []);
 
   if (!user) return null;
 
   const isAdmin = user.role === "admin" || user.role === "superadmin";
-
-  // Logical matching for active states
   const isActive = (path: string) => location.pathname.startsWith(path);
 
   return (
@@ -304,7 +252,7 @@ export function Layout() {
         </SidebarHeader>
 
         <SidebarContent>
-          {/* Overview */}
+          {/* 1. 概览 */}
           <SidebarGroup>
             <SidebarGroupContent>
               <SidebarMenu>
@@ -315,7 +263,7 @@ export function Layout() {
                     tooltip="概览"
                   >
                     <Link to="/dashboard/overview">
-                      <MonitorDot />
+                      <LayoutDashboard />
                       <span>概览</span>
                     </Link>
                   </SidebarMenuButton>
@@ -324,14 +272,20 @@ export function Layout() {
             </SidebarGroupContent>
           </SidebarGroup>
 
-          {/* 账号管理 */}
+          {/* 2. 账号管理 */}
           <SidebarGroup>
             <SidebarGroupContent>
               <SidebarMenu>
                 <SidebarMenuItem>
-                  <SidebarMenuButton isActive={isActive("/dashboard/accounts")} tooltip="账号管理">
-                    <Bot />
-                    <span>账号管理</span>
+                  <SidebarMenuButton
+                    asChild
+                    isActive={isActive("/dashboard/accounts")}
+                    tooltip="账号管理"
+                  >
+                    <Link to="/dashboard/accounts">
+                      <Bot />
+                      <span>账号管理</span>
+                    </Link>
                   </SidebarMenuButton>
                   <SidebarMenuSub>
                     <SidebarMenuSubItem>
@@ -365,19 +319,19 @@ export function Layout() {
             </SidebarGroupContent>
           </SidebarGroup>
 
-          {/* 应用市场 */}
+          {/* 3. 技能菜单 */}
           <SidebarGroup>
             <SidebarGroupContent>
               <SidebarMenu>
                 <SidebarMenuItem>
                   <SidebarMenuButton
                     asChild
-                    isActive={isActive("/dashboard/apps")}
-                    tooltip="应用市场"
+                    isActive={isActive("/dashboard/skills")}
+                    tooltip="技能菜单"
                   >
-                    <Link to="/dashboard/apps">
-                      <Puzzle />
-                      <span>应用市场</span>
+                    <Link to="/dashboard/skills">
+                      <Blocks />
+                      <span>技能菜单</span>
                     </Link>
                   </SidebarMenuButton>
                 </SidebarMenuItem>
@@ -385,19 +339,19 @@ export function Layout() {
             </SidebarGroupContent>
           </SidebarGroup>
 
-          {/* 开发者 */}
+          {/* 4. 会员与卡密 */}
           <SidebarGroup>
             <SidebarGroupContent>
               <SidebarMenu>
                 <SidebarMenuItem>
                   <SidebarMenuButton
                     asChild
-                    isActive={isActive("/dashboard/developer")}
-                    tooltip="开发者"
+                    isActive={isActive("/dashboard/customers")}
+                    tooltip="会员与卡密"
                   >
-                    <Link to="/dashboard/developer/apps">
-                      <Code2 />
-                      <span>开发者</span>
+                    <Link to="/dashboard/customers">
+                      <Crown />
+                      <span>会员与卡密</span>
                     </Link>
                   </SidebarMenuButton>
                 </SidebarMenuItem>
@@ -405,63 +359,53 @@ export function Layout() {
             </SidebarGroupContent>
           </SidebarGroup>
 
-          {/* 管理 — admin only */}
-          {isAdmin && (
-            <SidebarGroup>
-              <SidebarGroupContent>
-                <SidebarMenu>
-                  <SidebarMenuItem>
-                    <SidebarMenuButton isActive={isActive("/dashboard/admin")} tooltip="管理">
-                      <ShieldCheck />
-                      <span>管理</span>
-                    </SidebarMenuButton>
-                    <SidebarMenuSub>
-                      <SidebarMenuSubItem>
-                        <SidebarMenuSubButton
-                          asChild
-                          size="sm"
-                          isActive={location.pathname === "/dashboard/admin/overview"}
-                        >
-                          <Link to="/dashboard/admin/overview">系统概览</Link>
-                        </SidebarMenuSubButton>
-                      </SidebarMenuSubItem>
-                      <SidebarMenuSubItem>
-                        <SidebarMenuSubButton
-                          asChild
-                          size="sm"
-                          isActive={isActive("/dashboard/admin/users")}
-                        >
-                          <Link to="/dashboard/admin/users">用户管理</Link>
-                        </SidebarMenuSubButton>
-                      </SidebarMenuSubItem>
-                      <SidebarMenuSubItem>
-                        <SidebarMenuSubButton
-                          asChild
-                          size="sm"
-                          isActive={isActive("/dashboard/admin/reviews")}
-                        >
-                          <Link to="/dashboard/admin/reviews">审核中心</Link>
-                        </SidebarMenuSubButton>
-                      </SidebarMenuSubItem>
-                    </SidebarMenuSub>
-                  </SidebarMenuItem>
-                </SidebarMenu>
-              </SidebarGroupContent>
-            </SidebarGroup>
-          )}
+          {/* 5. AI 控制 */}
+          <SidebarGroup>
+            <SidebarGroupContent>
+              <SidebarMenu>
+                <SidebarMenuItem>
+                  <SidebarMenuButton
+                    asChild
+                    isActive={isActive("/dashboard/ai-control")}
+                    tooltip="AI 控制"
+                  >
+                    <Link to="/dashboard/ai-control">
+                      <MonitorDot />
+                      <span>AI 控制</span>
+                    </Link>
+                  </SidebarMenuButton>
+                </SidebarMenuItem>
+              </SidebarMenu>
+            </SidebarGroupContent>
+          </SidebarGroup>
         </SidebarContent>
 
         <SidebarFooter>
           <SidebarMenu>
+            {/* 6. 系统设置 + 管理员用户管理 */}
+            {isAdmin && (
+              <SidebarMenuItem>
+                <SidebarMenuButton
+                  asChild
+                  isActive={isActive("/dashboard/admin/users")}
+                  tooltip="用户管理"
+                >
+                  <Link to="/dashboard/admin/users">
+                    <Users />
+                    <span>用户管理</span>
+                  </Link>
+                </SidebarMenuButton>
+              </SidebarMenuItem>
+            )}
             <SidebarMenuItem>
               <SidebarMenuButton
                 asChild
                 isActive={isActive("/dashboard/settings")}
-                tooltip="个人设置"
+                tooltip="系统设置"
               >
                 <Link to="/dashboard/settings/profile">
                   <Settings2 />
-                  <span>偏好设置</span>
+                  <span>系统设置</span>
                 </Link>
               </SidebarMenuButton>
             </SidebarMenuItem>
@@ -522,9 +466,7 @@ export function Layout() {
       <SidebarInset className="flex flex-col bg-background/50 rounded-tl-2xl overflow-hidden">
         <LayoutHeader />
 
-        {user && !user.has_password && !user.has_passkey && !user.has_oauth && (
-          <SecurityBanner />
-        )}
+        {user && !user.has_password && !user.has_passkey && <SecurityBanner />}
 
         <main className="flex-1 overflow-y-auto overflow-x-hidden [&:has([data-full-page])]:overflow-hidden">
           <div className="h-full mx-auto w-full max-w-[1400px] p-6 lg:p-8 animate-in fade-in slide-in-from-bottom-2 duration-500 [&:has([data-full-page])]:p-0 [&:has([data-full-page])]:max-w-none">

@@ -14,7 +14,7 @@ import (
 var listenRe = regexp.MustCompile(`^[a-zA-Z0-9.\-]*:[0-9]+$`)
 
 const systemdUnit = `[Unit]
-Description=OpeniLink Hub
+Description=webot
 After=network.target
 
 [Service]

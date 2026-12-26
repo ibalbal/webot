@@ -1,0 +1,15 @@
+.git
+.github
+.impeccable
+.env
+.env.*
+**/node_modules
+**/dist
+dist
+data
+.deploy
+.deploy.lock
+*.db
+*.db-shm
+*.db-wal
+*.log

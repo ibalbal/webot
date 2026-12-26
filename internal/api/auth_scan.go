@@ -202,9 +202,6 @@ func (s *Server) completeScanLogin(result *provider.BindPollResult, sendEvent fu
 			sendEvent("error", `{"message":"save failed"}`)
 			return
 		}
-		if _, err := s.Store.CreateChannel(bot.ID, "默认", "", nil, nil); err != nil {
-			slog.Error("scan-login create channel failed", "bot", bot.ID, "err", err)
-		}
 	}
 
 	s.BotManager.StartBot(context.Background(), bot)

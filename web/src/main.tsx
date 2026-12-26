@@ -8,28 +8,19 @@ import "./index.css";
 import { HomePage } from "./pages/home";
 import { LoginPage } from "./pages/login";
 import { Layout } from "./components/layout";
+import { DashboardOverviewPage } from "./pages/dashboard-overview";
 import { BotsPage } from "./pages/bots";
 import { BotDetailPage } from "./pages/bot-detail";
+import { SendJobsPage } from "./pages/send-jobs";
+import { SkillsPage } from "./pages/skills";
+import { CustomersPage } from "./pages/customers";
+import { AIControlPage } from "./pages/ai-control";
 import { SettingsPage } from "./pages/settings";
-
-import { AdminOverviewPage } from "./pages/admin-overview";
 import { AdminUsersPage } from "./pages/admin-users";
-import { AdminReviewsPage } from "./pages/admin-reviews";
-import { AppsPage } from "./pages/apps";
-import { AppDetailPage } from "./pages/app-detail";
-import { DashboardOverviewPage } from "./pages/dashboard-overview";
-import { TracesPage } from "./pages/traces";
-import { TraceDetailPage } from "./pages/trace-detail";
-import { ConsolePage } from "./pages/console/console-page";
 import { ThemeProvider } from "./lib/theme";
 import { PushProvider } from "./lib/ws";
-import { PostHogIdentify } from "./lib/posthog";
 import { TooltipProvider } from "./components/ui/tooltip";
 import { Toaster } from "./components/ui/toaster";
-import { OnboardingPage } from "./pages/onboarding";
-import { InstallationDetailPage } from "./pages/installation-detail";
-import { InstallAppPage } from "./pages/install-app";
-import { DeveloperAppsPage } from "./pages/developer-apps";
 
 function RouterProgress() {
   useAnchorProgress({ startOnLoad: false });
@@ -46,48 +37,43 @@ createRoot(document.getElementById("root")!).render(
               <BrowserRouter>
                 <RouterProgress />
                 <Progress />
-                <PostHogIdentify />
                 <Routes>
                   {/* Public Entry */}
                   <Route path="/" element={<HomePage />} />
                   <Route path="/login" element={<LoginPage />} />
 
-                  {/* Main Application Shell */}
+                  {/* Main 6-Page webot v2 Skill Hub Console */}
                   <Route path="/dashboard" element={<Layout />}>
                     <Route index element={<Navigate to="overview" replace />} />
 
-                    {/* Domain 1: Workspace */}
+                    {/* 1. 概览 */}
                     <Route path="overview" element={<DashboardOverviewPage />} />
-                    <Route path="onboarding" element={<OnboardingPage />} />
+
+                    {/* 2. 账号管理 */}
                     <Route path="accounts" element={<BotsPage />} />
                     <Route path="accounts/:id" element={<BotDetailPage />} />
-                    <Route path="accounts/:id/apps/:iid" element={<InstallationDetailPage />} />
-                    <Route path="accounts/:id/install/:appId" element={<InstallAppPage />} />
-                    <Route path="accounts/:id/traces" element={<TracesPage />} />
-                    <Route path="accounts/:id/traces/:traceId" element={<TraceDetailPage />} />
-                    <Route path="accounts/:id/console" element={<ConsolePage />} />
+                    <Route path="accounts/:id/send-jobs" element={<SendJobsPage />} />
+                    <Route path="accounts/:id/ai-control" element={<AIControlPage />} />
 
-                    {/* Apps */}
-                    <Route path="apps" element={<AppsPage />} />
-                    <Route path="apps/:id" element={<AppDetailPage />} />
+                    {/* 3. 技能菜单 */}
+                    <Route path="skills" element={<SkillsPage />} />
 
-                    {/* Developer */}
-                    <Route path="developer/apps" element={<DeveloperAppsPage />} />
-                    <Route path="developer/apps/:id" element={<AppDetailPage />} />
+                    {/* 4. 会员与卡密 */}
+                    <Route path="customers" element={<CustomersPage />} />
 
-                    {/* Domain 4: Management & Ops */}
-                    <Route
-                      path="admin"
-                      element={<Navigate to="/dashboard/admin/overview" replace />}
-                    />
-                    <Route path="admin/overview" element={<AdminOverviewPage />} />
+                    {/* 5. AI 控制 */}
+                    <Route path="ai-control" element={<AIControlPage />} />
+
+                    {/* 6. 系统设置 & 用户管理 */}
                     <Route path="admin/users" element={<AdminUsersPage />} />
-                    <Route path="admin/reviews" element={<AdminReviewsPage />} />
                     <Route path="settings" element={<SettingsPage />}>
                       <Route index element={<Navigate to="profile" replace />} />
                       <Route path="profile" element={null} />
                       <Route path="security" element={null} />
+                      <Route path="ai" element={null} />
                     </Route>
+
+                    <Route path="*" element={<Navigate to="/dashboard/overview" replace />} />
                   </Route>
                 </Routes>
               </BrowserRouter>

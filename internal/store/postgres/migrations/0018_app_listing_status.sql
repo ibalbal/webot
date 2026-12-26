@@ -1,4 +1,0 @@
--- +goose Up
-
-ALTER TABLE apps ADD COLUMN IF NOT EXISTS listing_status TEXT NOT NULL DEFAULT '';
-ALTER TABLE apps ADD COLUMN IF NOT EXISTS listing_reject_reason TEXT NOT NULL DEFAULT '';

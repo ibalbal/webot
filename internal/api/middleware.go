@@ -10,6 +10,21 @@ import (
 	"time"
 )
 
+const maxRequestBodyBytes int64 = 32 << 20
+
+func limitRequestBody(next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.ContentLength > maxRequestBodyBytes {
+			jsonError(w, "request body exceeds 32 MiB", http.StatusRequestEntityTooLarge)
+			return
+		}
+		if r.Body != nil {
+			r.Body = http.MaxBytesReader(w, r.Body, maxRequestBodyBytes)
+		}
+		next.ServeHTTP(w, r)
+	})
+}
+
 // recovery wraps a handler to recover from panics, log the stack trace,
 // and return a 500 JSON error instead of crashing the process.
 func recovery(next http.Handler) http.Handler {

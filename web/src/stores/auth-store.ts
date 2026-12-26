@@ -10,7 +10,6 @@ interface User {
   email?: string;
   has_password?: boolean;
   has_passkey?: boolean;
-  has_oauth?: boolean;
 }
 
 interface AuthState {
