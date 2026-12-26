@@ -65,7 +65,8 @@ type apiSkillDTO struct {
 	BuiltinKey      string            `json:"builtin_key,omitempty"`
 	Triggers        []apiSkillTrigger `json:"triggers"`
 	EndpointURL     string            `json:"endpoint_url,omitempty"`
-	Secret          string            `json:"secret,omitempty"`
+	HasSecret       bool              `json:"has_secret"`
+	CanEdit         bool              `json:"can_edit"`
 	TimeoutSec      int               `json:"timeout_sec,omitempty"`
 	AllowPrivateNet bool              `json:"allow_private_net,omitempty"`
 	ExtraConfig     map[string]any    `json:"extra_config,omitempty"`
@@ -83,8 +84,12 @@ type apiSkillDTO struct {
 	UpdatedAt       int64             `json:"updated_at"`
 }
 
-func toAPISkillDTO(sk store.Skill) apiSkillDTO {
+func toAPISkillDTO(sk store.Skill, admin bool) apiSkillDTO {
 	cfg := parseStoredConfig(sk.Config)
+	// Shared builtins never expose private integration fields.
+	if sk.SkillType == skill.SkillTypeBuiltin {
+		cfg = skillStoredConfig{}
+	}
 	rules := decodeTriggerRules(sk.Triggers)
 	triggers := make([]apiSkillTrigger, 0, len(rules))
 	for _, r := range rules {
@@ -100,9 +105,10 @@ func toAPISkillDTO(sk store.Skill) apiSkillDTO {
 		Kind:            sk.SkillType,
 		Triggers:        triggers,
 		EndpointURL:     cfg.URL,
-		Secret:          cfg.Secret,
+		HasSecret:       cfg.Secret != "",
+		CanEdit:         admin || sk.SkillType != skill.SkillTypeBuiltin,
 		TimeoutSec:      cfg.TimeoutSec,
-		AllowPrivateNet: cfg.AllowPrivateNet,
+		AllowPrivateNet: admin && cfg.AllowPrivateNet,
 		ExtraConfig:     cfg.ExtraConfig,
 		TemplateBody:    cfg.TemplateBody,
 		AccessLevel:     sk.AccessLevel,
@@ -137,6 +143,7 @@ type apiSkillPayload struct {
 	Triggers        *[]apiSkillTrigger `json:"triggers"`
 	EndpointURL     *string            `json:"endpoint_url"`
 	Secret          *string            `json:"secret"`
+	ClearSecret     bool               `json:"clear_secret"`
 	TimeoutSec      *int               `json:"timeout_sec"`
 	AllowPrivateNet *bool              `json:"allow_private_net"`
 	ExtraConfig     json.RawMessage    `json:"extra_config"`
@@ -214,7 +221,7 @@ func applySkillPayload(sk *store.Skill, p apiSkillPayload, isCreate bool) error 
 	if kind == "" {
 		kind = skill.SkillTypeHTTP
 	}
-	if isCreate && kind == skill.SkillTypeBuiltin {
+	if kind == skill.SkillTypeBuiltin && (isCreate || sk.SkillType != skill.SkillTypeBuiltin) {
 		return errors.New("不支持手工创建 builtin 类型技能")
 	}
 	if !isCreate && sk.SkillType == skill.SkillTypeBuiltin && kind != skill.SkillTypeBuiltin {
@@ -237,6 +244,9 @@ func applySkillPayload(sk *store.Skill, p apiSkillPayload, isCreate bool) error 
 		sk.Slug = slugify(sk.Name)
 	}
 
+	if sk.SkillType != skill.SkillTypeBuiltin && (sk.Slug == "ai-control" || sk.Slug == "ai-chat") {
+		return errors.New("不能使用内置技能标识")
+	}
 	if p.Category != nil {
 		sk.Category = strings.TrimSpace(*p.Category)
 	}
@@ -322,11 +332,22 @@ func applySkillPayload(sk *store.Skill, p apiSkillPayload, isCreate bool) error 
 		sk.ShowInMenu = true
 	}
 
-	if p.EndpointURL != nil {
+	newSecret := ""
+	if p.Secret != nil {
+		newSecret = strings.TrimSpace(*p.Secret)
+	}
+	if p.ClearSecret && newSecret != "" {
+		return errors.New("不能同时清除并替换签名密钥")
+	}
+	if p.EndpointURL != nil && cfg.URL != strings.TrimSpace(*p.EndpointURL) {
+		if cfg.Secret != "" && newSecret == "" && !p.ClearSecret {
+			return errors.New("更换接口地址时，请重新输入签名密钥或明确清除原密钥")
+		}
+		cfg.Headers = nil
 		cfg.URL = strings.TrimSpace(*p.EndpointURL)
 	}
-	if p.Secret != nil {
-		cfg.Secret = strings.TrimSpace(*p.Secret)
+	if p.ClearSecret || newSecret != "" {
+		cfg.Secret = newSecret
 	}
 	if p.TimeoutSec != nil {
 		cfg.TimeoutSec = *p.TimeoutSec
@@ -350,7 +371,7 @@ func applySkillPayload(sk *store.Skill, p apiSkillPayload, isCreate bool) error 
 			return errors.New("HTTP 技能必须填写接口地址 (endpoint_url)")
 		}
 		u, err := url.Parse(cfg.URL)
-		if err != nil || (u.Scheme != "http" && u.Scheme != "https") || u.Host == "" {
+		if err != nil || (u.Scheme != "http" && u.Scheme != "https") || u.Host == "" || u.User != nil {
 			return errors.New("接口地址必须是合法的 http:// 或 https:// URL")
 		}
 		if cfg.TimeoutSec <= 0 {
@@ -372,15 +393,37 @@ func applySkillPayload(sk *store.Skill, p apiSkillPayload, isCreate bool) error 
 	return nil
 }
 
+func (s *Server) skillAdmin(r *http.Request) bool {
+	return isSkillAdmin(s.Store, auth.UserIDFromContext(r.Context()))
+}
+
+func (s *Server) allowSkillChange(w http.ResponseWriter, r *http.Request, sk *store.Skill, p *apiSkillPayload) bool {
+	if s.skillAdmin(r) {
+		return true
+	}
+	if sk.SkillType == skill.SkillTypeBuiltin {
+		jsonError(w, "仅管理员可以修改内置技能，请在自己的机器人上配置开关", http.StatusForbidden)
+		return false
+	}
+	if p.AllowPrivateNet != nil && *p.AllowPrivateNet {
+		jsonError(w, "仅管理员可以允许内网访问", http.StatusForbidden)
+		return false
+	}
+	disabled := false
+	p.AllowPrivateNet = &disabled
+	return true
+}
+
 func (s *Server) handleListSkills(w http.ResponseWriter, r *http.Request) {
-	items, err := s.Store.ListSkills()
+	items, err := s.Store.ListSkills(auth.UserIDFromContext(r.Context()))
 	if err != nil {
 		jsonError(w, "list skills failed", http.StatusInternalServerError)
 		return
 	}
+	admin := s.skillAdmin(r)
 	out := make([]apiSkillDTO, 0, len(items))
 	for _, sk := range items {
-		out = append(out, toAPISkillDTO(sk))
+		out = append(out, toAPISkillDTO(sk, admin))
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"skills": out})
 }
@@ -392,11 +435,14 @@ func (s *Server) handleCreateSkill(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	sk := &store.Skill{}
+	if !s.allowSkillChange(w, r, sk, &payload) {
+		return
+	}
 	if err := applySkillPayload(sk, payload, true); err != nil {
 		jsonError(w, err.Error(), http.StatusBadRequest)
 		return
 	}
-	created, err := s.Store.CreateSkill(sk)
+	created, err := s.Store.CreateSkill(auth.UserIDFromContext(r.Context()), sk)
 	if err != nil {
 		if strings.Contains(strings.ToLower(err.Error()), "unique") {
 			jsonError(w, "技能标识 (slug) 已存在", http.StatusConflict)
@@ -405,12 +451,12 @@ func (s *Server) handleCreateSkill(w http.ResponseWriter, r *http.Request) {
 		jsonError(w, "create skill failed", http.StatusInternalServerError)
 		return
 	}
-	writeJSON(w, http.StatusCreated, map[string]any{"skill": toAPISkillDTO(*created)})
+	writeJSON(w, http.StatusCreated, map[string]any{"skill": toAPISkillDTO(*created, s.skillAdmin(r))})
 }
 
 func (s *Server) handleUpdateSkill(w http.ResponseWriter, r *http.Request) {
 	id := r.PathValue("id")
-	existing, err := s.Store.GetSkill(id)
+	existing, err := s.Store.GetSkill(auth.UserIDFromContext(r.Context()), id)
 	if err != nil {
 		if errors.Is(err, sql.ErrNoRows) {
 			jsonError(w, "skill not found", http.StatusNotFound)
@@ -424,11 +470,14 @@ func (s *Server) handleUpdateSkill(w http.ResponseWriter, r *http.Request) {
 		jsonError(w, "invalid json", http.StatusBadRequest)
 		return
 	}
+	if !s.allowSkillChange(w, r, existing, &payload) {
+		return
+	}
 	if err := applySkillPayload(existing, payload, false); err != nil {
 		jsonError(w, err.Error(), http.StatusBadRequest)
 		return
 	}
-	if err := s.Store.UpdateSkill(existing); err != nil {
+	if err := s.Store.UpdateSkill(auth.UserIDFromContext(r.Context()), existing); err != nil {
 		if strings.Contains(strings.ToLower(err.Error()), "unique") {
 			jsonError(w, "技能标识 (slug) 已存在", http.StatusConflict)
 			return
@@ -436,16 +485,16 @@ func (s *Server) handleUpdateSkill(w http.ResponseWriter, r *http.Request) {
 		jsonError(w, "update skill failed", http.StatusInternalServerError)
 		return
 	}
-	updated, err := s.Store.GetSkill(id)
+	updated, err := s.Store.GetSkill(auth.UserIDFromContext(r.Context()), id)
 	if err != nil {
 		updated = existing
 	}
-	writeJSON(w, http.StatusOK, map[string]any{"skill": toAPISkillDTO(*updated)})
+	writeJSON(w, http.StatusOK, map[string]any{"skill": toAPISkillDTO(*updated, s.skillAdmin(r))})
 }
 
 func (s *Server) handleDeleteSkill(w http.ResponseWriter, r *http.Request) {
 	id := r.PathValue("id")
-	existing, err := s.Store.GetSkill(id)
+	existing, err := s.Store.GetSkill(auth.UserIDFromContext(r.Context()), id)
 	if err != nil {
 		if errors.Is(err, sql.ErrNoRows) {
 			jsonError(w, "skill not found", http.StatusNotFound)
@@ -458,7 +507,7 @@ func (s *Server) handleDeleteSkill(w http.ResponseWriter, r *http.Request) {
 		jsonError(w, "内置技能不支持删除，可在开关中停用", http.StatusBadRequest)
 		return
 	}
-	if err := s.Store.DeleteSkill(id); err != nil {
+	if err := s.Store.DeleteSkill(auth.UserIDFromContext(r.Context()), id); err != nil {
 		jsonError(w, "delete skill failed", http.StatusInternalServerError)
 		return
 	}
@@ -467,7 +516,7 @@ func (s *Server) handleDeleteSkill(w http.ResponseWriter, r *http.Request) {
 
 func (s *Server) handleTestSkill(w http.ResponseWriter, r *http.Request) {
 	id := r.PathValue("id")
-	sk, err := s.Store.GetSkill(id)
+	sk, err := s.Store.GetSkill(auth.UserIDFromContext(r.Context()), id)
 	if err != nil {
 		if errors.Is(err, sql.ErrNoRows) {
 			jsonError(w, "skill not found", http.StatusNotFound)
@@ -488,7 +537,15 @@ func (s *Server) handleTestSkill(w http.ResponseWriter, r *http.Request) {
 		jsonError(w, "invalid json", http.StatusBadRequest)
 		return
 	}
+	if body.BotID != "" {
+		if _, ok := s.ownBotOrError(w, r, body.BotID); !ok {
+			return
+		}
+	}
 	engSkill := storeSkillToEngine(*sk)
+	if engSkill.HTTPConfig != nil && !s.skillAdmin(r) {
+		engSkill.HTTPConfig.AllowPrivateNet = false
+	}
 	trigger := strings.TrimSpace(body.Trigger)
 	if trigger == "" && len(engSkill.Triggers) > 0 {
 		trigger = engSkill.Triggers[0].Value
@@ -538,11 +595,8 @@ func (s *Server) ownBotOrError(w http.ResponseWriter, r *http.Request, botID str
 		return nil, false
 	}
 	if b.UserID != userID {
-		u, _ := s.Store.GetUserByID(userID)
-		if u == nil || u.Role != "admin" {
-			jsonError(w, "forbidden", http.StatusForbidden)
-			return nil, false
-		}
+		jsonError(w, "forbidden", http.StatusForbidden)
+		return nil, false
 	}
 	return b, true
 }
@@ -558,7 +612,7 @@ func (s *Server) handleListBotSkills(w http.ResponseWriter, r *http.Request) {
 		jsonError(w, "list bot skills failed", http.StatusInternalServerError)
 		return
 	}
-	allSkills, err := s.Store.ListSkills()
+	allSkills, err := s.Store.ListSkills(auth.UserIDFromContext(r.Context()))
 	if err != nil {
 		jsonError(w, "list skills failed", http.StatusInternalServerError)
 		return
@@ -582,13 +636,14 @@ func (s *Server) handleListBotSkills(w http.ResponseWriter, r *http.Request) {
 		SortOrder     int         `json:"sort_order"`
 		Skill         apiSkillDTO `json:"skill"`
 	}
+	admin := s.skillAdmin(r)
 	out := make([]botSkillResp, 0, len(effective))
 	for _, eff := range effective {
 		enabled := eff.Enabled
 		if eff.Slug == "ai-control" {
 			enabled = enabled && b.AIControlEnabled
 		}
-		dto := toAPISkillDTO(eff.Skill)
+		dto := toAPISkillDTO(eff.Skill, admin)
 		out = append(out, botSkillResp{
 			BotID:         botID,
 			SkillID:       eff.ID,
@@ -613,7 +668,7 @@ func (s *Server) handleSetBotSkill(w http.ResponseWriter, r *http.Request) {
 	if _, ok := s.ownBotOrError(w, r, botID); !ok {
 		return
 	}
-	sk, err := s.Store.GetSkill(skillID)
+	sk, err := s.Store.GetSkill(auth.UserIDFromContext(r.Context()), skillID)
 	if err != nil {
 		if errors.Is(err, sql.ErrNoRows) {
 			jsonError(w, "skill not found", http.StatusNotFound)
@@ -767,18 +822,13 @@ func toAPICustomerDTO(c store.BotCustomer) apiCustomerDTO {
 	}
 }
 
-func (s *Server) userOwnedBotSet(r *http.Request) (map[string]bool, bool) {
-	userID := auth.UserIDFromContext(r.Context())
-	u, _ := s.Store.GetUserByID(userID)
-	if u != nil && u.Role == "admin" {
-		return nil, true
-	}
-	bots, _ := s.Store.ListBotsByUser(userID)
+func (s *Server) userOwnedBotSet(r *http.Request) map[string]bool {
+	bots, _ := s.Store.ListBotsByUser(auth.UserIDFromContext(r.Context()))
 	set := make(map[string]bool, len(bots))
 	for _, b := range bots {
 		set[b.ID] = true
 	}
-	return set, false
+	return set
 }
 
 func (s *Server) handleListCustomers(w http.ResponseWriter, r *http.Request) {
@@ -795,26 +845,20 @@ func (s *Server) handleListCustomers(w http.ResponseWriter, r *http.Request) {
 		offset = 0
 	}
 
-	owned, isAdmin := s.userOwnedBotSet(r)
-	if botID != "" && !isAdmin && !owned[botID] {
-		jsonError(w, "forbidden", http.StatusForbidden)
-		return
+	if botID != "" {
+		if _, ok := s.ownBotOrError(w, r, botID); !ok {
+			return
+		}
 	}
 
-	items, total, err := s.Store.ListCustomers(botID, query, plan, limit, offset)
+	items, total, err := s.Store.ListCustomers(auth.UserIDFromContext(r.Context()), botID, query, plan, limit, offset)
 	if err != nil {
 		jsonError(w, "list customers failed", http.StatusInternalServerError)
 		return
 	}
 	out := make([]apiCustomerDTO, 0, len(items))
 	for _, c := range items {
-		if !isAdmin && !owned[c.BotID] {
-			continue
-		}
 		out = append(out, toAPICustomerDTO(c))
-	}
-	if !isAdmin && botID == "" {
-		total = len(out)
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"customers": out, "total": total})
 }
@@ -891,25 +935,15 @@ func (s *Server) handleListRedemptionCodes(w http.ResponseWriter, r *http.Reques
 	if offset < 0 {
 		offset = 0
 	}
-	owned, isAdmin := s.userOwnedBotSet(r)
-	if botID != "" && !isAdmin && !owned[botID] {
-		jsonError(w, "forbidden", http.StatusForbidden)
-		return
+	if botID != "" {
+		if _, ok := s.ownBotOrError(w, r, botID); !ok {
+			return
+		}
 	}
-	codes, total, err := s.Store.ListRedemptionCodes(botID, limit, offset)
+	codes, total, err := s.Store.ListRedemptionCodes(auth.UserIDFromContext(r.Context()), botID, limit, offset)
 	if err != nil {
 		jsonError(w, "list redemption codes failed", http.StatusInternalServerError)
 		return
-	}
-	if !isAdmin {
-		filtered := make([]store.RedemptionCode, 0, len(codes))
-		for _, c := range codes {
-			if c.BotID == "" || owned[c.BotID] {
-				filtered = append(filtered, c)
-			}
-		}
-		codes = filtered
-		total = len(filtered)
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"codes": codes, "total": total})
 }
@@ -972,7 +1006,7 @@ func (s *Server) handleBatchCreateRedemptionCodes(w http.ResponseWriter, r *http
 			Note:        strings.TrimSpace(body.Note),
 		})
 	}
-	created, err := s.Store.CreateRedemptionCodes(codes)
+	created, err := s.Store.CreateRedemptionCodes(auth.UserIDFromContext(r.Context()), codes)
 	if err != nil {
 		jsonError(w, "create redemption codes failed", http.StatusInternalServerError)
 		return
@@ -982,7 +1016,7 @@ func (s *Server) handleBatchCreateRedemptionCodes(w http.ResponseWriter, r *http
 
 func (s *Server) handleDeleteRedemptionCode(w http.ResponseWriter, r *http.Request) {
 	id := r.PathValue("id")
-	if err := s.Store.DeleteRedemptionCode(id); err != nil {
+	if err := s.Store.DeleteRedemptionCode(auth.UserIDFromContext(r.Context()), id); err != nil {
 		if errors.Is(err, sql.ErrNoRows) {
 			jsonError(w, "redemption code not found", http.StatusNotFound)
 			return
@@ -1002,12 +1036,12 @@ func (s *Server) handleListSkillUsage(w http.ResponseWriter, r *http.Request) {
 	if limit <= 0 || limit > 200 {
 		limit = 50
 	}
-	owned, isAdmin := s.userOwnedBotSet(r)
-	if botID != "" && !isAdmin && !owned[botID] {
-		jsonError(w, "forbidden", http.StatusForbidden)
-		return
+	if botID != "" {
+		if _, ok := s.ownBotOrError(w, r, botID); !ok {
+			return
+		}
 	}
-	logs, err := s.Store.ListSkillUsageLogs(botID, customerID, skillID, limit)
+	logs, err := s.Store.ListSkillUsageLogs(auth.UserIDFromContext(r.Context()), botID, customerID, skillID, limit)
 	if err != nil {
 		jsonError(w, "list usage logs failed", http.StatusInternalServerError)
 		return
@@ -1015,20 +1049,20 @@ func (s *Server) handleListSkillUsage(w http.ResponseWriter, r *http.Request) {
 
 	// Build lightweight lookup maps for skill_name and sender_id enrichment.
 	skillNames := map[string]string{}
-	if allSkills, err := s.Store.ListSkills(); err == nil {
+	if allSkills, err := s.Store.ListSkills(auth.UserIDFromContext(r.Context())); err == nil {
 		for _, sk := range allSkills {
 			skillNames[sk.ID] = sk.Name
 		}
 	}
 	senderCache := map[string]string{}
-	resolveSender := func(cid string) string {
+	resolveSender := func(botID, cid string) string {
 		if cid == "" {
 			return ""
 		}
 		if v, ok := senderCache[cid]; ok {
 			return v
 		}
-		if c, err := s.Store.GetCustomer(cid); err == nil && c != nil {
+		if c, err := s.Store.GetCustomer(cid); err == nil && c != nil && c.BotID == botID {
 			senderCache[cid] = c.SenderID
 			return c.SenderID
 		}
@@ -1053,9 +1087,6 @@ func (s *Server) handleListSkillUsage(w http.ResponseWriter, r *http.Request) {
 	}
 	out := make([]apiUsageLog, 0, len(logs))
 	for _, l := range logs {
-		if !isAdmin && !owned[l.BotID] {
-			continue
-		}
 		name := skillNames[l.SkillID]
 		if name == "" {
 			name = l.SkillSlug
@@ -1064,7 +1095,7 @@ func (s *Server) handleListSkillUsage(w http.ResponseWriter, r *http.Request) {
 			ID:         strconv.FormatInt(l.ID, 10),
 			BotID:      l.BotID,
 			CustomerID: l.CustomerID,
-			SenderID:   resolveSender(l.CustomerID),
+			SenderID:   resolveSender(l.BotID, l.CustomerID),
 			SkillID:    l.SkillID,
 			SkillName:  name,
 			Trigger:    l.TriggerText,
@@ -1108,23 +1139,6 @@ func (s *Server) handleOverviewStats(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 
-	// Count today's denied calls for the user's bots.
-	var todayDenied int64
-	if logs, err := s.Store.ListSkillUsageLogs("", "", "", 500); err == nil {
-		owned, isAdmin := s.userOwnedBotSet(r)
-		for _, l := range logs {
-			if l.CreatedAt < dayStart {
-				continue
-			}
-			if !isAdmin && !owned[l.BotID] {
-				continue
-			}
-			if l.Status == skill.UsageStatusDenied {
-				todayDenied++
-			}
-		}
-	}
-
 	writeJSON(w, http.StatusOK, map[string]any{
 		"bots_total":      stats.TotalBots,
 		"bots_online":     botsOnline,
@@ -1132,7 +1146,7 @@ func (s *Server) handleOverviewStats(w http.ResponseWriter, r *http.Request) {
 		"customers_total": stats.TotalCustomers,
 		"customers_vip":   stats.VIPCustomers,
 		"today_calls":     stats.TodayCalls,
-		"today_denied":    todayDenied,
+		"today_denied":    stats.TodayDenied,
 	})
 }
 

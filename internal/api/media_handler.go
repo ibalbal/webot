@@ -1,6 +1,7 @@
 package api
 
 import (
+	"io/fs"
 	"net/http"
 	"strings"
 
@@ -21,26 +22,17 @@ func (s *Server) handleChannelMedia(w http.ResponseWriter, r *http.Request) {
 	}
 
 	botID := r.URL.Query().Get("bot")
-	if botID != "" {
-		if cookie, err := r.Cookie("session"); err == nil {
-			if uid, err := auth.ValidateSession(s.Store, cookie.Value); err == nil && uid != "" {
-				b, err := s.Store.GetBot(botID)
-				if err != nil || b.UserID != uid {
-					http.Error(w, "unauthorized", http.StatusUnauthorized)
-					return
-				}
-				inst, ok := s.BotManager.GetInstance(botID)
-				if !ok {
-					http.Error(w, "bot not connected", http.StatusServiceUnavailable)
-					return
-				}
-				s.serveChannelMedia(w, r, inst, eqp, aes)
-				return
-			}
-		}
+	b, err := s.Store.GetBot(botID)
+	if err != nil || b.UserID != auth.UserIDFromContext(r.Context()) {
+		http.Error(w, "unauthorized", http.StatusUnauthorized)
+		return
 	}
-
-	http.Error(w, "unauthorized", http.StatusUnauthorized)
+	inst, ok := s.BotManager.GetInstance(botID)
+	if !ok {
+		http.Error(w, "bot not connected", http.StatusServiceUnavailable)
+		return
+	}
+	s.serveChannelMedia(w, r, inst, eqp, aes)
 }
 
 func (s *Server) serveChannelMedia(w http.ResponseWriter, r *http.Request, inst *bot.Instance, eqp, aes string) {
@@ -61,7 +53,7 @@ func (s *Server) serveChannelMedia(w http.ResponseWriter, r *http.Request, inst 
 	}
 	w.Header().Set("Content-Type", ct)
 	w.Header().Set("X-Content-Type-Options", "nosniff")
-	w.Header().Set("Cache-Control", "private, max-age=86400")
+	w.Header().Set("Cache-Control", "private, no-store")
 	_, _ = w.Write(data)
 }
 
@@ -75,8 +67,8 @@ func (s *Server) handleMediaProxy(w http.ResponseWriter, r *http.Request) {
 	}
 
 	key := strings.TrimPrefix(r.URL.Path, "/api/v1/media/")
-	if key == "" {
-		http.Error(w, "key required", http.StatusBadRequest)
+	if !fs.ValidPath(key) || strings.Contains(key, `\`) {
+		http.Error(w, "invalid media key", http.StatusBadRequest)
 		return
 	}
 
@@ -87,15 +79,8 @@ func (s *Server) handleMediaProxy(w http.ResponseWriter, r *http.Request) {
 	}
 	botID := parts[0]
 
-	authed := false
-	if cookie, err := r.Cookie("session"); err == nil {
-		if uid, err := auth.ValidateSession(s.Store, cookie.Value); err == nil && uid != "" {
-			if b, err := s.Store.GetBot(botID); err == nil && b.UserID == uid {
-				authed = true
-			}
-		}
-	}
-	if !authed {
+	b, err := s.Store.GetBot(botID)
+	if err != nil || b.UserID != auth.UserIDFromContext(r.Context()) {
 		http.Error(w, "unauthorized", http.StatusUnauthorized)
 		return
 	}
@@ -114,6 +99,6 @@ func (s *Server) handleMediaProxy(w http.ResponseWriter, r *http.Request) {
 	}
 	w.Header().Set("Content-Type", ct)
 	w.Header().Set("X-Content-Type-Options", "nosniff")
-	w.Header().Set("Cache-Control", "private, max-age=86400")
+	w.Header().Set("Cache-Control", "private, no-store")
 	_, _ = w.Write(data)
 }

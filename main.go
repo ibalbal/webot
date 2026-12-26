@@ -7,6 +7,7 @@ import (
 	"net/http"
 	"os"
 	"os/signal"
+	"sync"
 	"syscall"
 	"time"
 
@@ -148,11 +149,16 @@ func main() {
 	ctx, cancel := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
 	defer cancel()
 	mgr.StartAll(ctx)
-	go srv.RunAIControlWorker(ctx)
-	sendWorkerDone := make(chan struct{})
+	var workers sync.WaitGroup
+	workers.Go(func() { srv.RunAIControlWorker(ctx) })
+	workers.Go(func() { srv.RunScheduleWorker(ctx) })
+	workers.Go(func() { srv.RunRuleWorker(ctx) })
+	workers.Go(func() { srv.RunWebhookWorker(ctx) })
+	workers.Go(func() { srv.RunSendWorker(ctx) })
+	workersDone := make(chan struct{})
 	go func() {
-		defer close(sendWorkerDone)
-		srv.RunSendWorker(ctx)
+		workers.Wait()
+		close(workersDone)
 	}()
 
 	// Periodic cleanup
@@ -188,9 +194,9 @@ func main() {
 			slog.Warn("HTTP shutdown deadline exceeded", "err", err)
 		}
 		select {
-		case <-sendWorkerDone:
+		case <-workersDone:
 		case <-shutCtx.Done():
-			slog.Warn("unfinished send jobs will be recovered from leases")
+			slog.Warn("background workers did not stop before the shutdown deadline")
 		}
 		mgr.StopAll()
 	}()

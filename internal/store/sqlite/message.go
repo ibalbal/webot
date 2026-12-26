@@ -86,6 +86,9 @@ func (db *DB) SaveMessage(m *store.Message) (store.SaveResult, error) {
 	if err != nil {
 		return store.SaveResult{}, err
 	}
+	if err := enqueueInboundWebhook(tx, id, m); err != nil {
+		return store.SaveResult{}, err
+	}
 	if err := tx.Commit(); err != nil {
 		return store.SaveResult{}, err
 	}

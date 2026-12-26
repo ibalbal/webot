@@ -21,7 +21,7 @@ func (s *Server) registerRouterRoutes(protected *http.ServeMux) {
 	protected.HandleFunc("POST /api/admin/config/router/test", s.requireAdmin(s.handleTestRouterConfig))
 	protected.HandleFunc("DELETE /api/admin/config/router", s.requireAdmin(s.handleDeleteRouterConfig))
 
-	// Router samples review & fine-tuning dataset export (bot-owner or admin scoped)
+	// Router samples review & fine-tuning dataset export (bot-owner scoped)
 	protected.HandleFunc("GET /api/router-samples", s.handleListRouterSamples)
 	protected.HandleFunc("GET /api/router-samples/export", s.handleExportRouterSamples)
 	protected.HandleFunc("PUT /api/router-samples/{id}", s.handleUpdateRouterSample)
@@ -69,8 +69,8 @@ func (s *Server) handleListRouterSamples(w http.ResponseWriter, r *http.Request)
 		offset = 0
 	}
 
-	owned, isAdmin := s.userOwnedBotSet(r)
-	if botID != "" && !isAdmin && !owned[botID] {
+	owned := s.userOwnedBotSet(r)
+	if botID != "" && !owned[botID] {
 		jsonError(w, "forbidden", http.StatusForbidden)
 		return
 	}
@@ -84,7 +84,7 @@ func (s *Server) handleListRouterSamples(w http.ResponseWriter, r *http.Request)
 		Offset:          offset,
 	}
 
-	if !isAdmin && botID == "" {
+	if botID == "" {
 		botIDs := sortedBotIDs(owned)
 		if len(botIDs) == 0 {
 			writeJSON(w, http.StatusOK, map[string]any{
@@ -417,14 +417,14 @@ func (s *Server) handleExportRouterSamples(w http.ResponseWriter, r *http.Reques
 		limit = 50000
 	}
 
-	owned, isAdmin := s.userOwnedBotSet(r)
-	if botID != "" && !isAdmin && !owned[botID] {
+	owned := s.userOwnedBotSet(r)
+	if botID != "" && !owned[botID] {
 		jsonError(w, "forbidden", http.StatusForbidden)
 		return
 	}
 
 	var samples []store.RouterSample
-	if !isAdmin && botID == "" {
+	if botID == "" {
 		botIDs := sortedBotIDs(owned)
 		remaining := limit
 		for _, bid := range botIDs {

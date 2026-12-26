@@ -22,24 +22,25 @@ var upgrader = websocket.Upgrader{
 }
 
 type Server struct {
-	aiControlOnce     sync.Once
-	aiControlService  *aicontrol.Service
-	aiControlError    error
-	aiRateMu          sync.Mutex
-	aiRates           map[string]aiRate
-	Store             store.Store
-	WebAuthn          *webauthn.WebAuthn
-	SessionStore      *auth.SessionStore
-	BotManager        *bot.Manager
-	Config            *config.Config
-	ObjectStore       storage.Store // optional
-	PushHub           *push.Hub
-	Version           string
-	AIHTTPClient      *http.Client // Optional trusted AI test transport; not user-configurable.
-	AIArtifactDir     string       // Optional isolated artifact directory for tests/embedding.
-	aiArtifactMu      sync.Mutex
-	aiAttachmentOnce  sync.Once
-	aiAttachmentSlots chan struct{}
+	bindMu              sync.Mutex
+	aiControlOnce       sync.Once
+	aiControlService    *aicontrol.Service
+	aiControlError      error
+	aiRateMu            sync.Mutex
+	aiRates             map[string]aiRate
+	Store               store.Store
+	WebAuthn            *webauthn.WebAuthn
+	SessionStore        *auth.SessionStore
+	BotManager          *bot.Manager
+	Config              *config.Config
+	ObjectStore         storage.Store // optional
+	PushHub             *push.Hub
+	Version             string
+	AIHTTPClient        *http.Client // Optional trusted AI test transport; not user-configurable.
+	AIArtifactDir       string       // Optional isolated artifact directory for tests/embedding.
+	aiArtifactMu        sync.Mutex
+	aiAttachmentOnce    sync.Once
+	aiAttachmentSlots   chan struct{}
 	sendLimitsOnce      sync.Once
 	sendLimits          *botSendLimiter
 	skillEngineOnce     sync.Once
@@ -98,13 +99,17 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("GET /api/info", s.handleInfo)
 
 	// --- Media proxy (serves storage / CDN files through server, session cookie auth) ---
-	mux.HandleFunc("GET /api/v1/media/", s.handleMediaProxy)
-	mux.HandleFunc("GET /api/v1/channels/media", s.handleChannelMedia)
+	mux.Handle("GET /api/v1/media/", auth.Middleware(s.Store)(http.HandlerFunc(s.handleMediaProxy)))
+	mux.Handle("GET /api/v1/channels/media", auth.Middleware(s.Store)(http.HandlerFunc(s.handleChannelMedia)))
 
 	// --- Protected routes ---
 	protected := http.NewServeMux()
 	s.registerAIControlRoutes(mux, protected)
+	s.registerHTTPSendRoutes(mux, protected)
 	s.registerSkillRoutes(protected)
+	s.registerWebhookRoutes(protected)
+	s.registerScheduleRoutes(protected)
+	s.registerRuleRoutes(protected)
 	s.registerRouterRoutes(protected)
 
 	// Push WebSocket (browser real-time events)

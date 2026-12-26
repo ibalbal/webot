@@ -111,6 +111,24 @@ func (s *Server) enqueueBotSendJob(ctx context.Context, botID, idempotencyKey st
 	if req.Type != "text" && req.Content == "" && req.URL == "" && req.Base64 == "" {
 		return "failed", "", nil
 	}
+	job, _, err := s.reserveSendJob(repo, botID, botID, idempotencyKey, req)
+	if errors.Is(err, errSendKeyConflict) || errors.Is(err, errSendRecipient) {
+		return "failed", "", nil
+	}
+	if err != nil {
+		return "", "", err
+	}
+	return job.Status, job.ID, nil
+}
+
+var (
+	errSendKeyConflict = errors.New("idempotency key already used for another message")
+	errSendRecipient   = errors.New("missing recipient, specify to or bind a WeChat account")
+)
+
+// Internal notifications use the bot ID. External callers use a per-token scope.
+// Fingerprint before resolving the default recipient, then freeze it for all attempts.
+func (s *Server) reserveSendJob(repo store.SendJobStore, botID, scope, idempotencyKey string, req sendRequest) (*store.SendJob, bool, error) {
 	if req.TraceID == "" {
 		req.TraceID = generateTraceID()
 	}
@@ -127,29 +145,29 @@ func (s *Server) enqueueBotSendJob(ctx context.Context, botID, idempotencyKey st
 	keyHash := hashSend([]byte(key))
 
 	if idempotencyKey != "" {
-		existing, err := repo.FindSendJob(botID, keyHash)
+		existing, err := repo.FindSendJob(scope, keyHash)
 		if err == nil {
 			if existing.Fingerprint != fingerprint {
-				return "failed", "", nil
+				return nil, false, errSendKeyConflict
 			}
-			return existing.Status, existing.ID, nil
+			return existing, false, nil
 		}
 		if !errors.Is(err, sql.ErrNoRows) {
-			return "", "", errors.New("cannot read send receipt")
+			return nil, false, errors.New("cannot read send receipt")
 		}
 	}
 
 	if req.To == "" {
 		b, err := s.Store.GetBot(botID)
 		if err != nil {
-			return "", "", errors.New("cannot load bot")
+			return nil, false, errors.New("cannot load bot")
 		}
 		if b.Provider == "ilink" {
 			var credentials struct {
 				UserID string `json:"ilink_user_id"`
 			}
 			if json.Unmarshal(b.Credentials, &credentials) != nil || credentials.UserID == "" {
-				return "failed", "", nil
+				return nil, false, errSendRecipient
 			}
 			req.To = credentials.UserID
 		}
@@ -157,18 +175,18 @@ func (s *Server) enqueueBotSendJob(ctx context.Context, botID, idempotencyKey st
 
 	payload, _ := json.Marshal(req)
 	now := time.Now().Unix()
-	job, _, err := repo.ReserveSendJob(&store.SendJob{
-		ID: id, InstallationID: botID, BotID: botID,
+	job, created, err := repo.ReserveSendJob(&store.SendJob{
+		ID: id, InstallationID: scope, BotID: botID,
 		KeyHash: keyHash, Fingerprint: fingerprint, Payload: payload,
 		CreatedAt: now, UpdatedAt: now, AvailableAt: now, ExpiresAt: now + 86400,
 	})
 	if err != nil {
-		return "", "", err
+		return nil, false, err
 	}
 	if job.Fingerprint != fingerprint {
-		return "failed", "", nil
+		return nil, false, errSendKeyConflict
 	}
-	return job.Status, job.ID, nil
+	return job, created, nil
 }
 
 func (s *Server) executeBotSend(ctx context.Context, botID string, req sendRequest) (int, []byte) {
@@ -178,6 +196,9 @@ func (s *Server) executeBotSend(ctx context.Context, botID string, req sendReque
 	}
 	if ctx.Err() != nil {
 		return errResp(http.StatusServiceUnavailable, "send preparation canceled")
+	}
+	if !s.sendAuthorized(ctx, botID) {
+		return errResp(http.StatusForbidden, "send token revoked or account disabled")
 	}
 	if s.BotManager == nil {
 		return errResp(http.StatusServiceUnavailable, "bot manager unavailable")
@@ -225,7 +246,13 @@ func (s *Server) executeBotSend(ctx context.Context, botID string, req sendReque
 			var mime string
 			mediaData, mime, dlErr = downloadURL(ctx, req.URL)
 			if dlErr != nil {
-				return errResp(http.StatusBadGateway, "download failed: "+dlErr.Error())
+				if errors.Is(dlErr, safehttp.ErrResponseTooLarge) {
+					return errResp(http.StatusRequestEntityTooLarge, "media exceeds 20 MiB")
+				}
+				return errResp(http.StatusBadGateway, "media download failed")
+			}
+			if len(mediaData) == 0 {
+				return errResp(http.StatusBadRequest, "empty media download")
 			}
 			if mime != "" && req.FileName == "" {
 				req.FileName = defaultFileNameFromMIME(mime)
@@ -252,6 +279,10 @@ func (s *Server) executeBotSend(ctx context.Context, botID string, req sendReque
 	if ctx.Err() != nil {
 		return errResp(http.StatusServiceUnavailable, "send preparation canceled")
 	}
+	// Media preparation can take seconds. Recheck immediately before delivery.
+	if !s.sendAuthorized(ctx, botID) {
+		return errResp(http.StatusForbidden, "send token revoked or account disabled")
+	}
 	if execution, ok := ctx.Value(sendExecutionKey{}).(*sendExecution); ok {
 		claimed, claimErr := execution.repo.MarkSendJobSending(execution.job.ID, execution.owner, time.Now().Unix())
 		if claimErr != nil || !claimed {
@@ -268,12 +299,15 @@ func (s *Server) executeBotSend(ctx context.Context, botID string, req sendReque
 			}
 			return errResp(sendErrorStatus(err), err.Error())
 		}
-		slog.Error("send job: send failed", "bot_id", botID, "err", err)
 		status := "unknown"
+		detail := "send outcome unknown; check WeChat before retrying"
 		if req.Type == "text" && errors.Is(err, provider.ErrSendRejected) {
 			status = "failed"
+			detail = "message rejected by upstream"
 		}
-		b, _ := json.Marshal(map[string]any{"ok": false, "error": "send failed: " + err.Error(), "status": status})
+		// Provider errors may contain signed URLs or transport credentials.
+		slog.Error("send job: send failed", "bot_id", botID, "status", status)
+		b, _ := json.Marshal(map[string]any{"ok": false, "error": detail, "status": status})
 		return http.StatusBadGateway, b
 	}
 
@@ -328,6 +362,9 @@ func (s *Server) executeBotSend(ctx context.Context, botID string, req sendReque
 }
 
 func (s *Server) runSendJob(ctx context.Context, repo store.SendJobStore, job *store.SendJob, owner, botID string, req sendRequest, async bool) (result *store.SendJob) {
+	if hash, external := strings.CutPrefix(job.InstallationID, store.HTTPSendScopePrefix); external {
+		ctx = context.WithValue(ctx, sendTokenKey{}, hash)
+	}
 	execution := &sendExecution{repo: repo, job: job, owner: owner}
 	ctx, cancel := context.WithCancel(context.WithValue(ctx, sendExecutionKey{}, execution))
 	defer cancel()

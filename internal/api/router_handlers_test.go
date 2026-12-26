@@ -400,14 +400,14 @@ func TestRouterSamplesCRUDPermissionsAndJSONLExport(t *testing.T) {
 		t.Fatalf("expected 403 for other bot export, got %d", w.Code)
 	}
 
-	// Admin sees all 3 samples
+	// Shared model administration does not grant access to another user’s samples.
 	w = doRouterReq(s, adminCookie, http.MethodGet, "/api/router-samples", "")
 	if w.Code != http.StatusOK {
 		t.Fatalf("GET admin samples failed: %d", w.Code)
 	}
 	_ = json.Unmarshal(w.Body.Bytes(), &listResp)
-	if listResp.Total != 3 || listResp.Stats.Total != 3 {
-		t.Fatalf("expected admin to see 3 samples, got %+v", listResp)
+	if listResp.Total != 1 || listResp.Stats.Total != 1 || len(listResp.Samples) != 1 || listResp.Samples[0].BotID != botAdmin.ID {
+		t.Fatalf("expected only admin-owned samples, got %+v", listResp)
 	}
 
 	// PUT /api/router-samples/{id} validation

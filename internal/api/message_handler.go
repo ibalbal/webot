@@ -91,6 +91,20 @@ func (s *Server) handleListMessages(w http.ResponseWriter, r *http.Request) {
 	}
 	canSend, sendReason := s.checkSendability(botID, status)
 
+	// Only expose fields used by message history. The raw update may include
+	// other conversations and provider secrets, even on a single message.
+	for i := range msgs {
+		msgs[i].ContextToken, msgs[i].Raw, msgs[i].MediaKeys = "", nil, nil
+		var items []struct {
+			Type     string `json:"type"`
+			Text     string `json:"text,omitempty"`
+			FileName string `json:"file_name,omitempty"`
+		}
+		if err := json.Unmarshal(msgs[i].ItemList, &items); err != nil {
+			items = nil
+		}
+		msgs[i].ItemList, _ = json.Marshal(items)
+	}
 	resp := map[string]any{
 		"messages":    msgs,
 		"next_cursor": nextCursor,

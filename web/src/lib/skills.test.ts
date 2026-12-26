@@ -57,6 +57,13 @@ describe("skills helpers", () => {
     expect(isCustomerVipActive({ plan: "vip", vip_expires_at: 0 }, 1000)).toBe(true);
   });
 
+  it("keeps secret presence and permissions without caching old plaintext fields", () => {
+    const skill = normalizeSkill({ secret: "private-value", has_secret: true, can_edit: false });
+    expect(skill.has_secret).toBe(true);
+    expect(skill.can_edit).toBe(false);
+    expect(skill).not.toHaveProperty("secret");
+  });
+
   it("normalizes raw skill payloads with safe defaults", () => {
     const skill = normalizeSkill({ id: "sk-1", name: "天气", kind: "http" });
     expect(skill.category).toBe("通用");

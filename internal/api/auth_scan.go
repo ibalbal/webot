@@ -2,14 +2,16 @@ package api
 
 import (
 	"context"
+	"database/sql"
 	"encoding/json"
+	"errors"
 	"log/slog"
 	"net/http"
 
 	"github.com/openilink/openilink-hub/internal/auth"
-	"github.com/openilink/openilink-hub/internal/store"
 	"github.com/openilink/openilink-hub/internal/provider"
 	ilinkProvider "github.com/openilink/openilink-hub/internal/provider/ilink"
+	"github.com/openilink/openilink-hub/internal/store"
 )
 
 // --- iLink scan login ---
@@ -35,9 +37,9 @@ func (s *Server) handleScanLoginStatus(w http.ResponseWriter, r *http.Request) {
 	sessionID := r.PathValue("sessionID")
 
 	ilinkProvider.PendingBinds.Lock()
-	_, ok := ilinkProvider.PendingBinds.M[sessionID]
+	entry, ok := ilinkProvider.PendingBinds.M[sessionID]
 	ilinkProvider.PendingBinds.Unlock()
-	if !ok {
+	if !ok || entry.UserID != "scan-login" {
 		jsonError(w, "session not found", http.StatusNotFound)
 		return
 	}
@@ -104,112 +106,86 @@ func (s *Server) handleScanLoginStatus(w http.ResponseWriter, r *http.Request) {
 	}
 }
 
-// completeScanLogin handles the "confirmed" state: resolve user via bots table,
-// bind the bot, and create a session token.
-//
-// User resolution order:
-//  1. bot_id match → existing bot's user_id (rebind)
-//  2. ilink_user_id match → another bot from same iLink user → that user_id
-//  3. No match → auto-create a new Hub user
 func (s *Server) completeScanLogin(result *provider.BindPollResult, sendEvent func(string, string)) {
-	var creds struct {
-		BotID       string `json:"bot_id"`
-		ILinkUserID string `json:"ilink_user_id"`
-	}
-	json.Unmarshal(result.Credentials, &creds)
-
-	if creds.ILinkUserID == "" {
-		sendEvent("error", `{"message":"no user id from provider"}`)
-		return
-	}
-
-	// 1. Try to find existing bot by provider_id → get its owner
-	var userID string
-	var bot *store.Bot
-	if creds.BotID != "" {
-		existing, _ := s.Store.FindBotByProviderID("ilink", creds.BotID)
-		if existing != nil {
-			userID = existing.UserID
-			// Rebind: update credentials
-			s.BotManager.StopBot(existing.ID)
-			if err := s.Store.UpdateBotCredentials(existing.ID, creds.BotID, result.Credentials); err != nil {
-				sendEvent("error", `{"message":"rebind failed"}`)
-				return
-			}
-			existing.Credentials = result.Credentials
-			existing.Status = "connected"
-			bot = existing
-		}
-	}
-
-	// 2. No bot_id match → find another bot from the same ilink_user_id → rebind it
-	if bot == nil && creds.ILinkUserID != "" {
-		sibling, _ := s.Store.FindBotByCredential("ilink_user_id", creds.ILinkUserID)
-		if sibling != nil {
-			userID = sibling.UserID
-			// Rebind the existing bot with the new credentials/provider_id
-			s.BotManager.StopBot(sibling.ID)
-			if err := s.Store.UpdateBotCredentials(sibling.ID, creds.BotID, result.Credentials); err != nil {
-				sendEvent("error", `{"message":"rebind failed"}`)
-				return
-			}
-			sibling.Credentials = result.Credentials
-			sibling.ProviderID = creds.BotID
-			sibling.Status = "connected"
-			bot = sibling
-		}
-	}
-
-	// 3. Still no match → create a new Hub user (username: ilink_<bot_id_prefix>)
-	if userID == "" {
-		// Check registration gate (always allow first user for bootstrap)
-		count, _ := s.Store.UserCount()
-		if count > 0 && !s.registrationEnabled() {
-			sendEvent("error", `{"message":"当前未开放注册，仅限已有账号扫码登录"}`)
-			return
-		}
-		suffix := creds.BotID
-		if len(suffix) > 8 {
-			suffix = suffix[:8]
-		}
-		user, err := s.Store.CreateUser("ilink_"+suffix, "iLink User")
-		if err != nil {
-			slog.Error("scan-login create user failed", "err", err)
-			sendEvent("error", `{"message":"create user failed"}`)
-			return
-		}
-		userID = user.ID
-		slog.Info("scan-login auto-created user", "user", userID, "ilink_user_id", creds.ILinkUserID)
-	}
-
-	// Verify user is active
-	user, err := s.Store.GetUserByID(userID)
+	bot, isNew, err := s.resolveBinding(result.Credentials, "")
 	if err != nil {
-		sendEvent("error", `{"message":"user not found"}`)
+		j, _ := json.Marshal(map[string]string{"message": err.Error()})
+		sendEvent("error", string(j))
 		return
 	}
-	if user.Status != store.StatusActive {
-		sendEvent("error", `{"message":"account disabled"}`)
+	s.BotManager.StartBot(context.Background(), bot)
+	token, err := auth.CreateSession(s.Store, bot.UserID)
+	if err != nil {
+		sendEvent("error", `{"message":"创建登录会话失败"}`)
 		return
 	}
+	j, _ := json.Marshal(map[string]any{"status": "connected", "bot_id": bot.ID, "session_token": token, "is_new": isNew})
+	sendEvent("status", string(j))
+}
 
-	// Create new bot if not rebinding
+// A blank userID denotes scan login. An authenticated bind must never transfer
+// an existing WeChat identity, even when its provider bot ID has changed.
+func (s *Server) resolveBinding(raw json.RawMessage, userID string) (*store.Bot, bool, error) {
+	var c ilinkProvider.Credentials
+	if json.Unmarshal(raw, &c) != nil || c.BotID == "" || c.ILinkUserID == "" {
+		return nil, false, errors.New("扫码信息不完整，请重新扫码")
+	}
+	// Serialize the lookup and creation for concurrent confirmed sessions.
+	s.bindMu.Lock()
+	defer s.bindMu.Unlock()
+	unavailable := errors.New("无法查询微信绑定，请稍后重试")
+	mismatch := errors.New("微信与原绑定账号不一致，请核对后重试")
+	bot, err := s.Store.FindBotByProviderID("ilink", c.BotID)
+	if err != nil && !errors.Is(err, sql.ErrNoRows) {
+		return nil, false, unavailable
+	}
+	if bot != nil && extractBotOwnerSenderID(bot) != c.ILinkUserID {
+		return nil, false, mismatch
+	}
+	sibling, err := s.Store.FindBotByCredential("ilink_user_id", c.ILinkUserID)
+	if err != nil && !errors.Is(err, sql.ErrNoRows) {
+		return nil, false, unavailable
+	}
+	if sibling != nil && (sibling.Provider != "ilink" || (bot != nil && sibling.UserID != bot.UserID)) {
+		return nil, false, mismatch
+	}
+	if bot == nil {
+		bot = sibling
+	}
+	if bot != nil {
+		if userID != "" && bot.UserID != userID {
+			return nil, false, mismatch
+		}
+		userID = bot.UserID
+	}
+	if userID == "" {
+		count, err := s.Store.UserCount()
+		if err != nil {
+			return nil, false, unavailable
+		}
+		if count > 0 && !s.registrationEnabled() {
+			return nil, false, errors.New("当前未开放注册，仅限已有账号扫码登录")
+		}
+		u, err := s.Store.CreateUser("ilink_"+c.BotID[:min(8, len(c.BotID))], "iLink User")
+		if err != nil {
+			return nil, false, errors.New("创建账号失败")
+		}
+		userID = u.ID
+	}
+	user, err := s.Store.GetUserByID(userID)
+	if err != nil || user.Status != store.StatusActive {
+		return nil, false, errors.New("账号不可用")
+	}
 	isNew := bot == nil
 	if isNew {
-		bot, err = s.Store.CreateBot(userID, "", "ilink", creds.BotID, result.Credentials)
-		if err != nil {
-			slog.Error("scan-login create bot failed", "err", err)
-			sendEvent("error", `{"message":"save failed"}`)
-			return
-		}
+		bot, err = s.Store.CreateBot(userID, "", "ilink", c.BotID, raw)
+	} else {
+		s.BotManager.StopBot(bot.ID)
+		err = s.Store.UpdateBotCredentials(bot.ID, c.BotID, raw)
+		bot.Credentials, bot.ProviderID, bot.Status, bot.SyncState = raw, c.BotID, "connected", json.RawMessage(`{}`)
 	}
-
-	s.BotManager.StartBot(context.Background(), bot)
-
-	// Login: create session — send token via WS (can't set cookie on WS)
-	sessionToken, _ := auth.CreateSession(s.Store, user.ID)
-
-	resp := map[string]any{"status": "connected", "bot_id": bot.ID, "session_token": sessionToken, "is_new": isNew}
-	j, _ := json.Marshal(resp)
-	sendEvent("status", string(j))
+	if err != nil {
+		return nil, false, errors.New("保存微信绑定失败")
+	}
+	return bot, isNew, nil
 }

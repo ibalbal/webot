@@ -2,13 +2,14 @@ package ilink
 
 import (
 	"context"
+	"crypto/rand"
 	"encoding/json"
 	"fmt"
 	"sync"
 	"time"
 
-	ilinkSDK "github.com/openilink/openilink-sdk-go"
 	"github.com/openilink/openilink-hub/internal/provider"
+	ilinkSDK "github.com/openilink/openilink-sdk-go"
 )
 
 // PendingBinds tracks in-flight QR bind sessions.
@@ -18,6 +19,7 @@ var PendingBinds = struct {
 }{M: make(map[string]*bindEntry)}
 
 type bindEntry struct {
+	pollMu sync.Mutex
 	client *ilinkSDK.Client
 	qrCode string
 	UserID string
@@ -32,7 +34,7 @@ func StartBind(ctx context.Context, userID string) (sessionID, qrURL string, err
 		return "", "", fmt.Errorf("fetch qr: %w", err)
 	}
 
-	sessionID = fmt.Sprintf("bind-%s-%d", userID[:8], time.Now().UnixMilli())
+	sessionID = "bind-" + rand.Text()
 
 	PendingBinds.Lock()
 	PendingBinds.M[sessionID] = &bindEntry{
@@ -50,15 +52,15 @@ func StartBind(ctx context.Context, userID string) (sessionID, qrURL string, err
 func PollBind(ctx context.Context, sessionID string) (*provider.BindPollResult, error) {
 	PendingBinds.Lock()
 	entry, ok := PendingBinds.M[sessionID]
-	// Return cached terminal result for reconnecting clients (under lock).
-	if ok && entry.result != nil {
-		r := entry.result
-		PendingBinds.Unlock()
-		return r, nil
-	}
 	PendingBinds.Unlock()
 	if !ok {
 		return nil, fmt.Errorf("session not found")
+	}
+	// A reconnect can overlap the previous long poll on this QR code.
+	entry.pollMu.Lock()
+	defer entry.pollMu.Unlock()
+	if entry.result != nil {
+		return entry.result, nil
 	}
 
 	status, err := entry.client.PollQRStatus(ctx, entry.qrCode)
@@ -98,11 +100,9 @@ func PollBind(ctx context.Context, sessionID string) (*provider.BindPollResult, 
 
 		result := &provider.BindPollResult{Status: "confirmed", Credentials: credsJSON}
 
-		// Cache the result under lock — reconnecting clients need it.
+		// Reconnecting clients can reuse the terminal result briefly.
 		// Schedule cleanup after 60s to avoid leaking memory.
-		PendingBinds.Lock()
 		entry.result = result
-		PendingBinds.Unlock()
 		go func() {
 			time.Sleep(60 * time.Second)
 			PendingBinds.Lock()

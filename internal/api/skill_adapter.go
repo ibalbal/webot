@@ -168,15 +168,32 @@ func (a *skillStoreAdapter) UpsertCustomer(_ context.Context, botID, senderID st
 	return storeCustomerToEngine(c), nil
 }
 
+func isSkillAdmin(st store.Store, userID string) bool {
+	u, err := st.GetUserByID(userID)
+	return err == nil && u != nil && u.Status == store.StatusActive && store.IsAdmin(u.Role)
+}
+
 func (a *skillStoreAdapter) ListBotEffectiveSkills(_ context.Context, botID string) ([]skill.EffectiveSkill, error) {
 	items, err := a.store.ListEffectiveBotSkills(botID)
 	if err != nil {
 		return nil, err
 	}
-	b, _ := a.store.GetBot(botID)
+	b, err := a.store.GetBot(botID)
+	if err != nil {
+		return nil, err
+	}
+	checked, privateAllowed := false, false
 	out := make([]skill.EffectiveSkill, 0, len(items))
 	for _, item := range items {
 		eng := storeSkillToEngine(item.Skill)
+		// Refresh permission when the owner loses the administrator role.
+		if eng.HTTPConfig != nil && eng.HTTPConfig.AllowPrivateNet {
+			if !checked {
+				privateAllowed = isSkillAdmin(a.store, b.UserID)
+				checked = true
+			}
+			eng.HTTPConfig.AllowPrivateNet = privateAllowed
+		}
 		if eng.Slug == "ai-control" && b != nil {
 			eng.Enabled = eng.Enabled && b.AIControlEnabled
 		}
@@ -414,7 +431,13 @@ func (s *Server) SetupSkillHub() {
 			return true
 		}
 
-		// 3. Route through unified Skill Engine.
+		// 3. A matching automation rule owns its incoming message. Reserved
+		// commands and active control chats stay in their original handlers.
+		if !isSystemCmd && s.queueMessageRule(in) {
+			return true
+		}
+
+		// 4. Route unmatched messages through the unified Skill Engine.
 		res, err := eng.HandleMessage(ctx, skill.InboundMessage{
 			Bot: skill.BotConfig{
 				BotID:         in.Bot.ID,

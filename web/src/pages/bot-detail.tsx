@@ -666,7 +666,7 @@ function BotSkillsSection({ botId }: { botId: string }) {
         <div>
           <CardTitle className="text-base">本账号技能开关</CardTitle>
           <CardDescription>
-            控制每个全局技能在当前微信账号下是否启用，更改会立即同步到微信文本菜单。
+            选择当前微信账号启用的技能，更改会立即同步到微信文本菜单。
           </CardDescription>
         </div>
         <Button variant="outline" size="sm" asChild>
@@ -703,7 +703,7 @@ function BotSkillsSection({ botId }: { botId: string }) {
                       </Badge>
                       {!skill.enabled && (
                         <Badge variant="outline" className="text-[10px] text-muted-foreground">
-                          全局已停用
+                          技能已停用
                         </Badge>
                       )}
                     </div>
@@ -745,6 +745,40 @@ function BotSkillsSection({ botId }: { botId: string }) {
   );
 }
 
+type RecentMessage = {
+  id?: string | number;
+  direction?: string;
+  from_user_id?: string;
+  to_user_id?: string;
+  created_at?: number;
+  item_list?: { type?: string; text?: string; file_name?: string }[];
+  // Older records use flat fields.
+  sender_id?: string;
+  from_user?: string;
+  peer_id?: string;
+  is_self?: boolean;
+  timestamp?: number;
+  content?: string;
+  text?: string;
+  msg_type?: string;
+};
+
+const mediaLabels: Record<string, string> = {
+  image: "图片",
+  video: "视频",
+  voice: "语音",
+  file: "文件",
+};
+
+function recentMessageText(msg: RecentMessage) {
+  if (Array.isArray(msg.item_list) && msg.item_list.length) {
+    return msg.item_list
+      .map((item) => item?.text || item?.file_name || `[${mediaLabels[item?.type ?? ""] || "媒体消息"}]`)
+      .join("\n");
+  }
+  return msg.content || msg.text || `[${msg.msg_type || "媒体消息"}]`;
+}
+
 function BotMessagesSection({ botId }: { botId: string }) {
   const { data, isLoading, isFetching, refetch } = useBotMessages(botId, 30);
   const { toast } = useToast();
@@ -756,7 +790,7 @@ function BotMessagesSection({ botId }: { botId: string }) {
         <div>
           <CardTitle className="text-base">最近消息记录</CardTitle>
           <CardDescription>
-            展示最近 30 条收发消息，可一键复制访客 sender_id 用于会员管理或 AI 控制授权。
+            展示最近 30 条收发消息。复制收到消息的 sender_id，可用作 HTTP API 的 to 参数，也可用于会员管理或 AI 控制授权。
           </CardDescription>
         </div>
         <Button variant="outline" size="sm" onClick={() => void refetch()} disabled={isFetching}>
@@ -773,29 +807,44 @@ function BotMessagesSection({ botId }: { botId: string }) {
           </div>
         ) : (
           <div className="divide-y rounded-xl border max-h-[480px] overflow-y-auto">
-            {messages.map((msg: any) => {
-              const sender = msg.sender_id || msg.from_user || msg.peer_id || "";
-              const isOut = msg.direction === "out" || msg.is_self;
+            {messages.map((msg: RecentMessage) => {
+              const isOut = msg.direction === "outbound" || msg.direction === "out" || msg.is_self;
+              const peer = isOut
+                ? msg.to_user_id || msg.peer_id
+                : msg.from_user_id || msg.sender_id || msg.from_user || msg.peer_id;
               const ts = msg.created_at || msg.timestamp;
               return (
-                <div key={msg.id || `${ts}-${sender}`} className="p-3.5 space-y-1.5 text-sm">
+                <div key={msg.id || `${ts}-${peer}`} className="p-3.5 space-y-1.5 text-sm">
                   <div className="flex items-center justify-between gap-2 flex-wrap text-xs">
                     <div className="flex items-center gap-2 min-w-0">
                       <Badge variant={isOut ? "secondary" : "outline"} className="text-[10px]">
                         {isOut ? "发出" : "收到"}
                       </Badge>
-                      {sender && (
+                      {peer && (
+                        <span className="font-mono text-muted-foreground break-all select-all">
+                          {peer}
+                        </span>
+                      )}
+                      {peer && !isOut && (
                         <button
                           type="button"
                           onClick={async () => {
-                            await copyText(sender);
-                            toast({ title: "已复制 sender_id" });
+                            const copied = await copyText(peer);
+                            toast(
+                              copied
+                                ? { title: "已复制 sender_id" }
+                                : {
+                                    variant: "destructive",
+                                    title: "复制失败",
+                                    description: "请手动选中消息旁的 sender_id 并复制。",
+                                  },
+                            );
                           }}
-                          className="inline-flex items-center gap-1 font-mono text-muted-foreground hover:text-foreground truncate max-w-[260px]"
+                          className="shrink-0 p-1 text-muted-foreground hover:text-foreground"
+                          aria-label={`复制 sender_id ${peer}`}
                           title="点击复制 sender_id"
                         >
-                          <span className="truncate">{sender}</span>
-                          <Copy className="h-3 w-3 shrink-0" />
+                          <Copy className="h-3.5 w-3.5" />
                         </button>
                       )}
                     </div>
@@ -804,7 +853,7 @@ function BotMessagesSection({ botId }: { botId: string }) {
                     </span>
                   </div>
                   <p className="text-sm whitespace-pre-wrap break-words">
-                    {msg.content || msg.text || `[${msg.msg_type || "媒体消息"}]`}
+                    {recentMessageText(msg)}
                   </p>
                 </div>
               );

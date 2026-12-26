@@ -20,14 +20,14 @@ func TestSkillStoreCRUDAndEffectiveOverrides(t *testing.T) {
 		t.Fatalf("second SeedBuiltinSkills failed: %v", err)
 	}
 
-	ctrl, err := db.GetSkillBySlug("ai-control")
+	ctrl, err := db.GetSkillBySlug("", "ai-control")
 	if err != nil {
 		t.Fatalf("GetSkillBySlug(ai-control) failed: %v", err)
 	}
 	if ctrl.AccessLevel != "owner" || ctrl.Category != "设备控制" || len(ctrl.Triggers) != 0 {
 		t.Fatalf("unexpected builtin ai-control skill: %+v", ctrl)
 	}
-	chat, err := db.GetSkillBySlug("ai-chat")
+	chat, err := db.GetSkillBySlug("", "ai-chat")
 	if err != nil {
 		t.Fatalf("GetSkillBySlug(ai-chat) failed: %v", err)
 	}
@@ -36,7 +36,8 @@ func TestSkillStoreCRUDAndEffectiveOverrides(t *testing.T) {
 	}
 
 	// Custom skill CRUD
-	created, err := db.CreateSkill(&store.Skill{
+	b := createTestBot(t, db)
+	created, err := db.CreateSkill(b.UserID, &store.Skill{
 		Slug:           "weather",
 		Name:           "天气查询",
 		Category:       "生活工具",
@@ -58,7 +59,7 @@ func TestSkillStoreCRUDAndEffectiveOverrides(t *testing.T) {
 		t.Fatalf("CreateSkill failed: %v", err)
 	}
 
-	got, err := db.GetSkill(created.ID)
+	got, err := db.GetSkill(b.UserID, created.ID)
 	if err != nil {
 		t.Fatalf("GetSkill failed: %v", err)
 	}
@@ -68,12 +69,11 @@ func TestSkillStoreCRUDAndEffectiveOverrides(t *testing.T) {
 
 	got.Name = "实时天气"
 	got.CostPoints = 5
-	if err := db.UpdateSkill(got); err != nil {
+	if err := db.UpdateSkill(b.UserID, got); err != nil {
 		t.Fatalf("UpdateSkill failed: %v", err)
 	}
 
 	// Bot overrides
-	b := createTestBot(t, db)
 	disabled := false
 	newCost := 1
 	newSort := 99
@@ -100,10 +100,10 @@ func TestSkillStoreCRUDAndEffectiveOverrides(t *testing.T) {
 		t.Fatalf("unexpected effective skill override: %+v", last)
 	}
 
-	if err := db.DeleteSkill(created.ID); err != nil {
+	if err := db.DeleteSkill(b.UserID, created.ID); err != nil {
 		t.Fatalf("DeleteSkill failed: %v", err)
 	}
-	skills, err := db.ListSkills()
+	skills, err := db.ListSkills(b.UserID)
 	if err != nil || len(skills) != 2 {
 		t.Fatalf("expected 2 skills after delete, got %d err=%v", len(skills), err)
 	}
@@ -165,7 +165,7 @@ func TestCustomersPointsRedemptionAndUsageStats(t *testing.T) {
 
 	// Redemption codes
 	now := clock.Now().Unix()
-	codes, err := db.CreateRedemptionCodes([]store.RedemptionCode{
+	codes, err := db.CreateRedemptionCodes(u.ID, []store.RedemptionCode{
 		{BotID: "", Code: "VIP7DAYS", RewardType: "vip_days", RewardValue: 7, MaxUses: 2, Note: "promo"},
 		{BotID: b1.ID, Code: "PTS50", RewardType: "points", RewardValue: 50, MaxUses: 1},
 		{BotID: b2.ID, Code: "OTHERBOT", RewardType: "points", RewardValue: 10, MaxUses: 1},
@@ -215,13 +215,13 @@ func TestCustomersPointsRedemptionAndUsageStats(t *testing.T) {
 	}
 
 	// List customers filtering
-	list, total, err := db.ListCustomers(b1.ID, "老客", "vip", 10, 0)
+	list, total, err := db.ListCustomers(u.ID, b1.ID, "老客", "vip", 10, 0)
 	if err != nil || total != 1 || len(list) != 1 {
 		t.Fatalf("ListCustomers mismatch: len=%d total=%d err=%v", len(list), total, err)
 	}
 
 	// Skill usage logs & overview stats
-	chatSkill, _ := db.GetSkillBySlug("ai-chat")
+	chatSkill, _ := db.GetSkillBySlug("", "ai-chat")
 	dayStart := time.Date(2026, 6, 1, 0, 0, 0, 0, time.UTC).Unix()
 	_ = db.RecordSkillUsage(&store.SkillUsageLog{
 		BotID: b1.ID, CustomerID: c1.ID, SkillID: chatSkill.ID, SkillSlug: "ai-chat",
@@ -247,7 +247,7 @@ func TestCustomersPointsRedemptionAndUsageStats(t *testing.T) {
 	if err != nil || totalCnt != 2 {
 		t.Fatalf("expected 2 daily total usage, got %d err=%v", totalCnt, err)
 	}
-	logs, err := db.ListSkillUsageLogs(b1.ID, c1.ID, chatSkill.ID, 10)
+	logs, err := db.ListSkillUsageLogs(u.ID, b1.ID, c1.ID, chatSkill.ID, 10)
 	if err != nil || len(logs) != 3 {
 		t.Fatalf("expected 3 logs, got %d err=%v", len(logs), err)
 	}

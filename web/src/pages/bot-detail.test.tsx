@@ -10,7 +10,13 @@ const navigateMock = vi.fn();
 const confirmMock = vi.fn();
 const deleteBotMock = vi.fn();
 const toastMock = vi.fn();
+const copyTextMock = vi.fn();
+let messages: unknown[] = [];
 let botAIEnabled = false;
+
+vi.mock("@/lib/copy-text", () => ({
+  copyText: (text: string) => copyTextMock(text),
+}));
 
 vi.mock("react-router-dom", () => ({
   Link: ({ children, to, ...props }: any) => (
@@ -65,7 +71,7 @@ vi.mock("@/hooks/use-bots", () => ({
     isLoading: false,
   }),
   useAvailableModels: () => ({ data: [] }),
-  useBotMessages: () => ({ data: { messages: [] }, isLoading: false, isFetching: false, refetch: vi.fn() }),
+  useBotMessages: () => ({ data: { messages }, isLoading: false, isFetching: false, refetch: vi.fn() }),
   useDeleteBot: () => ({
     mutate: (
       id: string,
@@ -123,6 +129,8 @@ describe("BotDetailPage", () => {
     root = createRoot(container);
     queryClient = new QueryClient({ defaultOptions: { queries: { retry: false, gcTime: 0 } } });
     botAIEnabled = false;
+    messages = [];
+    copyTextMock.mockResolvedValue(true);
     confirmMock.mockResolvedValue(true);
     deleteBotMock.mockResolvedValue({ ok: true });
   });
@@ -161,6 +169,68 @@ describe("BotDetailPage", () => {
       deleteButton?.dispatchEvent(new MouseEvent("click", { bubbles: true }));
     });
   }
+
+  async function openRecentMessages() {
+    await renderPage();
+    const tab = Array.from(container.querySelectorAll('[role="tab"]')).find(
+      (el) => el.textContent === "最近消息",
+    );
+    expect(tab).toBeDefined();
+    await act(async () => {
+      tab!.dispatchEvent(new MouseEvent("mousedown", { bubbles: true, button: 0 }));
+    });
+    return container.querySelector('[role="tabpanel"][data-state="active"]')!;
+  }
+
+  it("shows message items and copies only the inbound visitor ID for HTTP sends", async () => {
+    messages = [
+      {
+        id: 1,
+        direction: "inbound",
+        from_user_id: "visitor-1",
+        to_user_id: "bot-self",
+        item_list: [{ type: "text", text: "请查收" }, { type: "file", file_name: "报告.pdf" }],
+      },
+      {
+        id: 2,
+        direction: "outbound",
+        from_user_id: "bot-self",
+        to_user_id: "visitor-2",
+        item_list: [{ type: "text", text: "已经收到" }],
+      },
+    ];
+    const panel = await openRecentMessages();
+    expect(panel.textContent).toContain("收到visitor-1");
+    expect(panel.textContent).toContain("发出visitor-2");
+    expect(panel.textContent).toContain("请查收\n报告.pdf");
+    expect(panel.textContent).toContain("已经收到");
+    expect(panel.textContent).not.toContain("bot-self");
+    const buttons = panel.querySelectorAll<HTMLButtonElement>('button[aria-label^="复制 sender_id"]');
+    expect(buttons).toHaveLength(1);
+    await act(async () => buttons[0].click());
+    expect(copyTextMock).toHaveBeenCalledWith("visitor-1");
+    expect(toastMock).toHaveBeenCalledWith({ title: "已复制 sender_id" });
+  });
+
+  it("keeps older message fields readable and reports a failed clipboard write", async () => {
+    messages = [
+      { id: 1, direction: "in", sender_id: "old-sender", content: "旧消息" },
+      { id: 2, direction: "out", peer_id: "old-peer", text: "旧回复" },
+    ];
+    copyTextMock.mockResolvedValue(false);
+    const panel = await openRecentMessages();
+    expect(panel.textContent).toContain("收到old-sender");
+    expect(panel.textContent).toContain("发出old-peer");
+    expect(panel.textContent).toContain("旧消息");
+    expect(panel.textContent).toContain("旧回复");
+    const copy = panel.querySelector<HTMLButtonElement>('button[aria-label="复制 sender_id old-sender"]');
+    await act(async () => copy!.click());
+    expect(copyTextMock).toHaveBeenCalledWith("old-sender");
+    expect(toastMock).toHaveBeenCalledWith(
+      expect.objectContaining({ variant: "destructive", title: "复制失败" }),
+    );
+    expect(toastMock).not.toHaveBeenCalledWith({ title: "已复制 sender_id" });
+  });
 
   it("shows expiry reminder controls and menu/fallback settings without marketplace clutter", async () => {
     await renderPage();

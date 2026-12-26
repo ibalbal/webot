@@ -7,6 +7,7 @@ import (
 	"net"
 	"net/http"
 	"runtime/debug"
+	"strings"
 	"time"
 )
 
@@ -113,9 +114,15 @@ func requestLogger(next http.Handler) http.Handler {
 			level = slog.LevelWarn
 		}
 
+		path := r.URL.Path
+		for _, prefix := range []string{"/api/auth/scan/status/", "/api/bots/bind/status/"} {
+			if strings.HasPrefix(path, prefix) {
+				path = prefix + "{sessionID}"
+			}
+		}
 		slog.Log(r.Context(), level, "api",
 			"method", r.Method,
-			"path", r.URL.Path,
+			"path", path,
 			"status", rw.status,
 			"duration", duration.Round(time.Millisecond),
 		)

@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from "react";
 import { KeyRound, Shield, User, Lock, ArrowRight, Loader2, X, QrCode, ChevronDown } from "lucide-react";
-import { useNavigate } from "react-router-dom";
+import { changeSession } from "@/lib/session";
 import QRCode from "qrcode";
 
 import { Button } from "../components/ui/button";
@@ -25,8 +25,6 @@ function QrCanvas({ url }: { url: string }) {
 }
 
 export function LoginPage() {
-  const navigate = useNavigate();
-
   // Scan login state
   const [qrUrl, setQrUrl] = useState("");
   const [scanStatus, setScanStatus] = useState<"idle" | "loading" | "wait" | "scanned" | "error">(
@@ -112,7 +110,7 @@ export function LoginPage() {
             document.cookie = `session=${d.session_token}; path=/; max-age=${7 * 24 * 3600}; samesite=lax`;
           }
           ws.close();
-          navigate(d.bot_id ? `/dashboard/accounts/${d.bot_id}` : "/dashboard");
+          changeSession(d.bot_id ? `/dashboard/accounts/${d.bot_id}` : "/dashboard");
         }
       } else if (d.event === "error") {
         settled = true;
@@ -147,7 +145,7 @@ export function LoginPage() {
       } else {
         await api.login(username, password);
       }
-      navigate("/dashboard");
+      changeSession("/dashboard");
     } catch (err: any) {
       setError(err.message);
     }
@@ -213,7 +211,7 @@ export function LoginPage() {
         const data = await res.json();
         throw new Error(data.error || "登录失败");
       }
-      navigate("/dashboard");
+      changeSession("/dashboard");
     } catch (err: any) {
       if (err.name !== "NotAllowedError") setError(err.message || "Passkey 登录失败");
     }

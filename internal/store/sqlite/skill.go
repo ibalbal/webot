@@ -11,6 +11,10 @@ import (
 	"github.com/openilink/openilink-hub/internal/store"
 )
 
+// A NULL owner on a legacy custom skill means it could not be attributed.
+// It must never make that skill visible to other users.
+const visibleSkill = `(owner_id = ? OR (owner_id IS NULL AND skill_type = 'builtin' AND id IN ('builtin-ai-chat','builtin-ai-control')))`
+
 const skillSelectCols = `id, slug, name, category, description, usage_hint, triggers_json,
 	skill_type, config_json, access_level, daily_free_limit, vip_daily_limit, cost_points,
 	deny_reply, require_query, sort_order, enabled, show_in_menu, created_at, updated_at`
@@ -50,7 +54,10 @@ func boolToInt(b bool) int {
 	return 0
 }
 
-func (db *DB) CreateSkill(sk *store.Skill) (*store.Skill, error) {
+func (db *DB) CreateSkill(userID string, sk *store.Skill) (*store.Skill, error) {
+	if userID == "" || sk.SkillType == "builtin" || sk.Slug == "ai-control" || sk.Slug == "ai-chat" {
+		return nil, fmt.Errorf("invalid custom skill or owner")
+	}
 	if sk.ID == "" {
 		sk.ID = uuid.New().String()
 	}
@@ -75,12 +82,12 @@ func (db *DB) CreateSkill(sk *store.Skill) (*store.Skill, error) {
 	_, err = db.Exec(`INSERT INTO skills (
 		id, slug, name, category, description, usage_hint, triggers_json,
 		skill_type, config_json, access_level, daily_free_limit, vip_daily_limit, cost_points,
-		deny_reply, require_query, sort_order, enabled, show_in_menu, created_at, updated_at
-	) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
+		deny_reply, require_query, sort_order, enabled, show_in_menu, created_at, updated_at, owner_id
+	) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
 		sk.ID, sk.Slug, sk.Name, sk.Category, sk.Description, sk.UsageHint, string(triggersBytes),
 		sk.SkillType, cfgStr, sk.AccessLevel, sk.DailyFreeLimit, sk.VIPDailyLimit, sk.CostPoints,
 		sk.DenyReply, boolToInt(sk.RequireQuery), sk.SortOrder, boolToInt(sk.Enabled), boolToInt(sk.ShowInMenu),
-		now, now,
+		now, now, userID,
 	)
 	if err != nil {
 		return nil, err
@@ -92,16 +99,16 @@ func (db *DB) CreateSkill(sk *store.Skill) (*store.Skill, error) {
 	return &cp, nil
 }
 
-func (db *DB) GetSkill(id string) (*store.Skill, error) {
-	return scanSkill(db.QueryRow("SELECT "+skillSelectCols+" FROM skills WHERE id = ?", id))
+func (db *DB) GetSkill(userID, id string) (*store.Skill, error) {
+	return scanSkill(db.QueryRow("SELECT "+skillSelectCols+" FROM skills WHERE id = ? AND "+visibleSkill, id, userID))
 }
 
-func (db *DB) GetSkillBySlug(slug string) (*store.Skill, error) {
-	return scanSkill(db.QueryRow("SELECT "+skillSelectCols+" FROM skills WHERE slug = ?", slug))
+func (db *DB) GetSkillBySlug(userID, slug string) (*store.Skill, error) {
+	return scanSkill(db.QueryRow("SELECT "+skillSelectCols+" FROM skills WHERE slug = ? AND "+visibleSkill, slug, userID))
 }
 
-func (db *DB) ListSkills() ([]store.Skill, error) {
-	rows, err := db.Query("SELECT " + skillSelectCols + " FROM skills ORDER BY sort_order ASC, created_at ASC")
+func (db *DB) ListSkills(userID string) ([]store.Skill, error) {
+	rows, err := db.Query("SELECT "+skillSelectCols+" FROM skills WHERE "+visibleSkill+" ORDER BY sort_order ASC, created_at ASC", userID)
 	if err != nil {
 		return nil, err
 	}
@@ -117,7 +124,7 @@ func (db *DB) ListSkills() ([]store.Skill, error) {
 	return out, rows.Err()
 }
 
-func (db *DB) UpdateSkill(sk *store.Skill) error {
+func (db *DB) UpdateSkill(userID string, sk *store.Skill) error {
 	if sk.Triggers == nil {
 		sk.Triggers = []string{}
 	}
@@ -133,11 +140,16 @@ func (db *DB) UpdateSkill(sk *store.Skill) error {
 		slug = ?, name = ?, category = ?, description = ?, usage_hint = ?, triggers_json = ?,
 		skill_type = ?, config_json = ?, access_level = ?, daily_free_limit = ?, vip_daily_limit = ?, cost_points = ?,
 		deny_reply = ?, require_query = ?, sort_order = ?, enabled = ?, show_in_menu = ?, updated_at = ?
-		WHERE id = ?`,
+		WHERE id = ? AND (
+			(owner_id = ? AND skill_type <> 'builtin' AND ? <> 'builtin' AND ? NOT IN ('ai-control','ai-chat'))
+			OR (owner_id IS NULL AND skill_type = 'builtin' AND ? = 'builtin' AND slug = ?
+				AND id IN ('builtin-ai-chat','builtin-ai-control')
+				AND EXISTS (SELECT 1 FROM users WHERE id = ? AND status = 'active' AND role IN ('admin','superadmin')))
+		)`,
 		sk.Slug, sk.Name, sk.Category, sk.Description, sk.UsageHint, string(triggersBytes),
 		sk.SkillType, cfgStr, sk.AccessLevel, sk.DailyFreeLimit, sk.VIPDailyLimit, sk.CostPoints,
 		sk.DenyReply, boolToInt(sk.RequireQuery), sk.SortOrder, boolToInt(sk.Enabled), boolToInt(sk.ShowInMenu),
-		db.now(), sk.ID,
+		db.now(), sk.ID, userID, sk.SkillType, sk.Slug, sk.SkillType, sk.Slug, userID,
 	)
 	if err != nil {
 		return err
@@ -148,8 +160,8 @@ func (db *DB) UpdateSkill(sk *store.Skill) error {
 	return nil
 }
 
-func (db *DB) DeleteSkill(id string) error {
-	res, err := db.Exec("DELETE FROM skills WHERE id = ?", id)
+func (db *DB) DeleteSkill(userID, id string) error {
+	res, err := db.Exec("DELETE FROM skills WHERE id = ? AND owner_id = ? AND skill_type <> 'builtin'", id, userID)
 	if err != nil {
 		return err
 	}
@@ -201,7 +213,7 @@ func (db *DB) SeedBuiltinSkills() error {
 			skill_type, config_json, access_level, daily_free_limit, vip_daily_limit, cost_points,
 			deny_reply, require_query, sort_order, enabled, show_in_menu, created_at, updated_at
 		) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
-		ON CONFLICT(slug) DO NOTHING`,
+		ON CONFLICT DO NOTHING`,
 			sk.ID, sk.Slug, sk.Name, sk.Category, sk.Description, sk.UsageHint, string(triggersBytes),
 			sk.SkillType, string(sk.Config), sk.AccessLevel, sk.DailyFreeLimit, sk.VIPDailyLimit, sk.CostPoints,
 			sk.DenyReply, boolToInt(sk.RequireQuery), sk.SortOrder, boolToInt(sk.Enabled), boolToInt(sk.ShowInMenu),
@@ -238,9 +250,13 @@ func nullableInt(v *int) any {
 
 func (db *DB) UpsertBotSkill(bs *store.BotSkill) error {
 	now := db.now()
-	_, err := db.Exec(`INSERT INTO bot_skills (
+	res, err := db.Exec(`INSERT INTO bot_skills (
 		bot_id, skill_id, enabled, show_in_menu, sort_order, daily_free_limit, vip_daily_limit, cost_points, updated_at
-	) VALUES (?,?,?,?,?,?,?,?,?)
+	) SELECT ?,?,?,?,?,?,?,?,? WHERE EXISTS (
+		SELECT 1 FROM skills s JOIN bots b ON b.id = ?
+		WHERE s.id = ? AND (s.owner_id = b.user_id OR (s.owner_id IS NULL AND s.skill_type = 'builtin'
+			AND s.id IN ('builtin-ai-chat','builtin-ai-control')))
+	)
 	ON CONFLICT(bot_id, skill_id) DO UPDATE SET
 		enabled = excluded.enabled,
 		show_in_menu = excluded.show_in_menu,
@@ -252,9 +268,15 @@ func (db *DB) UpsertBotSkill(bs *store.BotSkill) error {
 		bs.BotID, bs.SkillID,
 		nullableBool(bs.Enabled), nullableBool(bs.ShowInMenu), nullableInt(bs.SortOrder),
 		nullableInt(bs.DailyFreeLimit), nullableInt(bs.VIPDailyLimit), nullableInt(bs.CostPoints),
-		now,
+		now, bs.BotID, bs.SkillID,
 	)
-	return err
+	if err != nil {
+		return err
+	}
+	if n, _ := res.RowsAffected(); n == 0 {
+		return sql.ErrNoRows
+	}
+	return nil
 }
 
 func (db *DB) ListBotSkills(botID string) ([]store.BotSkill, error) {
@@ -303,7 +325,11 @@ func (db *DB) ListBotSkills(botID string) ([]store.BotSkill, error) {
 }
 
 func (db *DB) ListEffectiveBotSkills(botID string) ([]store.EffectiveBotSkill, error) {
-	skills, err := db.ListSkills()
+	var userID string
+	if err := db.QueryRow("SELECT user_id FROM bots WHERE id = ?", botID).Scan(&userID); err != nil {
+		return nil, err
+	}
+	skills, err := db.ListSkills(userID)
 	if err != nil {
 		return nil, err
 	}
@@ -325,7 +351,7 @@ func (db *DB) ListEffectiveBotSkills(botID string) ([]store.EffectiveBotSkill, e
 		if ov, ok := bySkill[sk.ID]; ok {
 			eff.HasOverride = true
 			if ov.Enabled != nil {
-				eff.Enabled = *ov.Enabled
+				eff.Enabled = sk.Enabled && *ov.Enabled
 			}
 			if ov.ShowInMenu != nil {
 				eff.ShowInMenu = *ov.ShowInMenu
@@ -394,7 +420,7 @@ func (db *DB) GetCustomerBySender(botID, senderID string) (*store.BotCustomer, e
 	return scanCustomer(db.QueryRow("SELECT "+customerSelectCols+" FROM bot_customers WHERE bot_id = ? AND sender_id = ?", botID, senderID))
 }
 
-func (db *DB) ListCustomers(botID, query, plan string, limit, offset int) ([]store.BotCustomer, int, error) {
+func (db *DB) ListCustomers(userID, botID, query, plan string, limit, offset int) ([]store.BotCustomer, int, error) {
 	if limit <= 0 || limit > 200 {
 		limit = 50
 	}
@@ -402,8 +428,8 @@ func (db *DB) ListCustomers(botID, query, plan string, limit, offset int) ([]sto
 		offset = 0
 	}
 
-	where := []string{"1=1"}
-	args := []any{}
+	where := []string{"bot_id IN (SELECT id FROM bots WHERE user_id = ?)"}
+	args := []any{userID}
 	if botID != "" {
 		where = append(where, "bot_id = ?")
 		args = append(args, botID)
@@ -517,7 +543,7 @@ func (db *DB) RefundCustomerPoints(customerID string, amount int) error {
 
 // --- RedemptionCodes ---
 
-func (db *DB) CreateRedemptionCodes(codes []store.RedemptionCode) ([]store.RedemptionCode, error) {
+func (db *DB) CreateRedemptionCodes(userID string, codes []store.RedemptionCode) ([]store.RedemptionCode, error) {
 	if len(codes) == 0 {
 		return []store.RedemptionCode{}, nil
 	}
@@ -539,13 +565,16 @@ func (db *DB) CreateRedemptionCodes(codes []store.RedemptionCode) ([]store.Redem
 		}
 		rc.UsedCount = 0
 		rc.CreatedAt = now
-		_, err := tx.Exec(`INSERT INTO redemption_codes
-			(id, bot_id, code, reward_type, reward_value, max_uses, used_count, expires_at, note, created_at)
-			VALUES (?,?,?,?,?,?,0,?,?,?)`,
-			rc.ID, rc.BotID, rc.Code, rc.RewardType, rc.RewardValue, rc.MaxUses, rc.ExpiresAt, rc.Note, rc.CreatedAt,
+		res, err := tx.Exec(`INSERT INTO redemption_codes
+			(id, bot_id, code, reward_type, reward_value, max_uses, used_count, expires_at, note, created_at, owner_id)
+			SELECT ?,?,?,?,?,?,0,?,?,?,? WHERE ? = '' OR EXISTS (SELECT 1 FROM bots WHERE id = ? AND user_id = ?)`,
+			rc.ID, rc.BotID, rc.Code, rc.RewardType, rc.RewardValue, rc.MaxUses, rc.ExpiresAt, rc.Note, rc.CreatedAt, userID, rc.BotID, rc.BotID, userID,
 		)
 		if err != nil {
 			return nil, err
+		}
+		if n, _ := res.RowsAffected(); n == 0 {
+			return nil, store.ErrCodeBotMismatch
 		}
 		created = append(created, rc)
 	}
@@ -555,7 +584,7 @@ func (db *DB) CreateRedemptionCodes(codes []store.RedemptionCode) ([]store.Redem
 	return created, nil
 }
 
-func (db *DB) ListRedemptionCodes(botID string, limit, offset int) ([]store.RedemptionCode, int, error) {
+func (db *DB) ListRedemptionCodes(userID, botID string, limit, offset int) ([]store.RedemptionCode, int, error) {
 	if limit <= 0 || limit > 200 {
 		limit = 50
 	}
@@ -563,10 +592,10 @@ func (db *DB) ListRedemptionCodes(botID string, limit, offset int) ([]store.Rede
 		offset = 0
 	}
 
-	where := ""
-	args := []any{}
+	where := " WHERE owner_id = ?"
+	args := []any{userID}
 	if botID != "" {
-		where = " WHERE bot_id = ? OR bot_id = ''"
+		where += " AND (bot_id = ? OR bot_id = '')"
 		args = append(args, botID)
 	}
 
@@ -595,8 +624,8 @@ func (db *DB) ListRedemptionCodes(botID string, limit, offset int) ([]store.Rede
 	return out, total, rows.Err()
 }
 
-func (db *DB) DeleteRedemptionCode(id string) error {
-	res, err := db.Exec("DELETE FROM redemption_codes WHERE id = ?", id)
+func (db *DB) DeleteRedemptionCode(userID, id string) error {
+	res, err := db.Exec("DELETE FROM redemption_codes WHERE id = ? AND owner_id = ?", id, userID)
 	if err != nil {
 		return err
 	}
@@ -623,7 +652,7 @@ func (db *DB) RedeemCode(botID, customerID, code string, nowUnix int64) (*store.
 
 	var rc store.RedemptionCode
 	err = tx.QueryRow(`SELECT id, bot_id, code, reward_type, reward_value, max_uses, used_count, expires_at
-		FROM redemption_codes WHERE UPPER(code) = ?`, normalized).Scan(
+		FROM redemption_codes WHERE UPPER(code) = ? AND owner_id = (SELECT user_id FROM bots WHERE id = ?)`, normalized, botID).Scan(
 		&rc.ID, &rc.BotID, &rc.Code, &rc.RewardType, &rc.RewardValue, &rc.MaxUses, &rc.UsedCount, &rc.ExpiresAt,
 	)
 	if err == sql.ErrNoRows {
@@ -744,12 +773,12 @@ func (db *DB) CountCustomerDailyTotalUsage(botID, customerID, skillID string, da
 	return count, err
 }
 
-func (db *DB) ListSkillUsageLogs(botID, customerID, skillID string, limit int) ([]store.SkillUsageLog, error) {
+func (db *DB) ListSkillUsageLogs(userID, botID, customerID, skillID string, limit int) ([]store.SkillUsageLog, error) {
 	if limit <= 0 || limit > 500 {
 		limit = 50
 	}
-	where := []string{"1=1"}
-	args := []any{}
+	where := []string{"bot_id IN (SELECT id FROM bots WHERE user_id = ?)"}
+	args := []any{userID}
 	if botID != "" {
 		where = append(where, "bot_id = ?")
 		args = append(args, botID)
@@ -792,7 +821,7 @@ func (db *DB) GetOverviewStats(userID string, dayStartUnix int64) (*store.Overvi
 		return nil, err
 	}
 
-	if err := db.QueryRow(`SELECT COUNT(*), COALESCE(SUM(CASE WHEN enabled = 1 THEN 1 ELSE 0 END), 0) FROM skills`).
+	if err := db.QueryRow(`SELECT COUNT(*), COALESCE(SUM(CASE WHEN enabled = 1 THEN 1 ELSE 0 END), 0) FROM skills WHERE `+visibleSkill, userID).
 		Scan(&stats.TotalSkills, &stats.EnabledSkills); err != nil {
 		return nil, err
 	}
@@ -804,10 +833,10 @@ func (db *DB) GetOverviewStats(userID string, dayStartUnix int64) (*store.Overvi
 		return nil, err
 	}
 
-	if err := db.QueryRow(`SELECT COUNT(*), COALESCE(SUM(cost_points), 0)
-		FROM skill_usage_logs
-		WHERE created_at >= ? AND status = 'ok' AND bot_id IN (SELECT id FROM bots WHERE user_id = ?)`,
-		dayStartUnix, userID).Scan(&stats.TodayCalls, &stats.TodayPointsSpent); err != nil {
+	if err := db.QueryRow(`SELECT COUNT(*) FILTER (WHERE status = 'ok'), COALESCE(SUM(cost_points) FILTER (WHERE status = 'ok'), 0),
+		COUNT(*) FILTER (WHERE status = 'denied') FROM skill_usage_logs
+		WHERE created_at >= ? AND bot_id IN (SELECT id FROM bots WHERE user_id = ?)`,
+		dayStartUnix, userID).Scan(&stats.TodayCalls, &stats.TodayPointsSpent, &stats.TodayDenied); err != nil {
 		return nil, err
 	}
 

@@ -13,6 +13,7 @@ import { BotsPage } from "./pages/bots";
 import { BotDetailPage } from "./pages/bot-detail";
 import { SendJobsPage } from "./pages/send-jobs";
 import { SkillsPage } from "./pages/skills";
+import { AutomationPage } from "./pages/automation";
 import { CustomersPage } from "./pages/customers";
 import { AIControlPage } from "./pages/ai-control";
 import { SettingsPage } from "./pages/settings";
@@ -42,7 +43,7 @@ createRoot(document.getElementById("root")!).render(
                   <Route path="/" element={<HomePage />} />
                   <Route path="/login" element={<LoginPage />} />
 
-                  {/* Main 6-Page webot v2 Skill Hub Console */}
+                  {/* Main webot v2 Skill Hub Console */}
                   <Route path="/dashboard" element={<Layout />}>
                     <Route index element={<Navigate to="overview" replace />} />
 
@@ -57,6 +58,7 @@ createRoot(document.getElementById("root")!).render(
 
                     {/* 3. 技能菜单 */}
                     <Route path="skills" element={<SkillsPage />} />
+                    <Route path="automation" element={<AutomationPage />} />
 
                     {/* 4. 会员与卡密 */}
                     <Route path="customers" element={<CustomersPage />} />

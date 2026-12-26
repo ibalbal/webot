@@ -2,6 +2,7 @@ import { Outlet, useNavigate, Link, useLocation } from "react-router-dom";
 import { useEffect, useState } from "react";
 import { useUser } from "@/hooks/use-auth";
 import { useBots } from "@/hooks/use-bots";
+import { changeSession } from "@/lib/session";
 import { useAuthStore } from "@/stores/auth-store";
 import iconBlack from "@/assets/icon-black.svg";
 import iconWhite from "@/assets/icon-white.svg";
@@ -18,6 +19,7 @@ import {
   ShieldAlert,
   X,
   Blocks,
+  Workflow,
   Crown,
   LayoutDashboard,
   Users,
@@ -84,6 +86,7 @@ const BREADCRUMB_LABELS: Record<string, string> = {
   overview: "概览",
   accounts: "账号管理",
   skills: "技能菜单",
+  automation: "自动化",
   customers: "会员与卡密",
   "ai-control": "AI 控制",
   "send-jobs": "发送任务",
@@ -339,6 +342,21 @@ export function Layout() {
             </SidebarGroupContent>
           </SidebarGroup>
 
+          <SidebarGroup>
+            <SidebarGroupContent>
+              <SidebarMenu>
+                <SidebarMenuItem>
+                  <SidebarMenuButton asChild isActive={isActive("/dashboard/automation")} tooltip="自动化">
+                    <Link to="/dashboard/automation">
+                      <Workflow />
+                      <span>自动化</span>
+                    </Link>
+                  </SidebarMenuButton>
+                </SidebarMenuItem>
+              </SidebarMenu>
+            </SidebarGroupContent>
+          </SidebarGroup>
+
           {/* 4. 会员与卡密 */}
           <SidebarGroup>
             <SidebarGroupContent>
@@ -439,8 +457,11 @@ export function Layout() {
                 >
                   <DropdownMenuItem
                     onClick={async () => {
-                      await useAuthStore.getState().logout();
-                      navigate("/login");
+                      try {
+                        await useAuthStore.getState().logout();
+                      } finally {
+                        changeSession("/login");
+                      }
                     }}
                     className="cursor-pointer font-medium text-destructive focus:bg-destructive/10 focus:text-destructive"
                   >

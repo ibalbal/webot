@@ -22,6 +22,8 @@ export interface Skill {
   triggers: SkillTrigger[];
   endpoint_url?: string;
   secret?: string;
+  has_secret?: boolean;
+  can_edit?: boolean;
   timeout_sec?: number;
   allow_private_net?: boolean;
   extra_config?: Record<string, any> | string;
@@ -38,7 +40,9 @@ export interface Skill {
   updated_at?: number;
 }
 
-export type SkillInput = Omit<Skill, "id" | "created_at" | "updated_at">;
+export type SkillInput = Omit<Skill, "id" | "created_at" | "updated_at" | "can_edit" | "has_secret"> & {
+  clear_secret?: boolean;
+};
 
 export interface BotSkillBinding {
   bot_id?: string;
@@ -291,7 +295,8 @@ export function normalizeSkill(raw: any): Skill {
     builtin_key: raw?.builtin_key ?? "",
     triggers: normalizeTriggers(raw?.triggers),
     endpoint_url: raw?.endpoint_url ?? "",
-    secret: raw?.secret ?? "",
+    has_secret: Boolean(raw?.has_secret),
+    can_edit: raw?.can_edit !== false,
     timeout_sec: typeof raw?.timeout_sec === "number" ? raw.timeout_sec : 15,
     allow_private_net: Boolean(raw?.allow_private_net),
     extra_config: raw?.extra_config ?? {},

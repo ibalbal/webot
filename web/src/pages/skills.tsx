@@ -2,6 +2,7 @@ import { useEffect, useMemo, useState } from "react";
 import { Link } from "react-router-dom";
 import {
   Blocks,
+  LayoutTemplate,
   Plus,
   Search,
   Play,
@@ -48,6 +49,9 @@ import {
   DialogTitle,
 } from "@/components/ui/dialog";
 import { useConfirm } from "@/components/ui/confirm-dialog";
+import { useAuthStore } from "@/stores/auth-store";
+import { SkillTemplates } from "@/components/skill-templates";
+import { HttpSendSkill } from "@/components/http-send-skill";
 import { RouterStudioPanel } from "@/components/router-studio-panel";
 import { useToast } from "@/hooks/use-toast";
 import { useBots } from "@/hooks/use-bots";
@@ -164,6 +168,7 @@ export function SkillsPage() {
   const [categoryFilter, setCategoryFilter] = useState<string>("all");
   const [selectedBotId, setSelectedBotId] = useState<string>("");
 
+  const [preset, setPreset] = useState<Partial<SkillInput>>();
   const [editorOpen, setEditorOpen] = useState(false);
   const [editingSkill, setEditingSkill] = useState<Skill | null>(null);
   const [testingSkill, setTestingSkill] = useState<Skill | null>(null);
@@ -172,12 +177,19 @@ export function SkillsPage() {
   const activeBotId = selectedBotId || bots[0]?.id || "";
 
   const categories = useMemo(() => {
-    const set = new Set<string>();
+    const set = new Set<string>(["基础功能"]);
     for (const s of skills) {
       if (s.category) set.add(s.category);
     }
     return [...set];
   }, [skills]);
+
+  // Outbound API access is a permanent operator skill. Keep it out of inbound
+  // routing, visitor menus, per-call billing, and editable webhook configuration.
+  const showSendSkill =
+    (kindFilter === "all" || kindFilter === "builtin") &&
+    (categoryFilter === "all" || categoryFilter === "基础功能") &&
+    "http api 发送消息 微信通知 机器人 推送 令牌 token 基础功能".includes(search.trim().toLowerCase());
 
   const filteredSkills = useMemo(() => {
     const q = search.trim().toLowerCase();
@@ -198,11 +210,13 @@ export function SkillsPage() {
   }, [skills, search, kindFilter, categoryFilter]);
 
   function openCreate() {
+    setPreset(undefined);
     setEditingSkill(null);
     setEditorOpen(true);
   }
 
   function openEdit(skill: Skill) {
+    setPreset(undefined);
     setEditingSkill(skill);
     setEditorOpen(true);
   }
@@ -210,7 +224,7 @@ export function SkillsPage() {
   async function handleDelete(skill: Skill) {
     const ok = await confirm({
       title: `删除技能「${skill.name}」`,
-      description: "删除后所有账号都将移除该技能配置，历史调用流水会保留。",
+      description: "删除后你的所有机器人都将移除该技能配置，历史调用流水会保留。",
       confirmText: "删除",
       variant: "destructive",
     });
@@ -243,7 +257,7 @@ export function SkillsPage() {
         <div>
           <h1 className="text-2xl font-bold tracking-tight">技能菜单</h1>
           <p className="text-sm text-muted-foreground mt-0.5">
-            管理全局技能触发规则、会员额度与单账号绑定，支持实时微信菜单预览、自然语言意图路由测试与训练样本导出。
+            接入微信消息发送 API，从模板创建技能，为每个机器人配置菜单和触发规则。
           </p>
         </div>
         {activeTab === "library" && (
@@ -261,10 +275,14 @@ export function SkillsPage() {
       </div>
 
       <Tabs value={activeTab} onValueChange={setActiveTab} className="space-y-6">
-        <TabsList className="bg-muted/50 p-1">
+        <TabsList className="h-auto max-w-full flex-wrap justify-start bg-muted/50 p-1">
           <TabsTrigger value="library" className="px-4 gap-1.5">
             <Blocks className="h-3.5 w-3.5" />
             技能库与菜单
+          </TabsTrigger>
+          <TabsTrigger value="templates" className="px-4 gap-1.5">
+            <LayoutTemplate className="size-3.5" />
+            技能模板库
           </TabsTrigger>
           <TabsTrigger value="router" className="px-4 gap-1.5">
             <Sparkles className="h-3.5 w-3.5" />
@@ -325,17 +343,19 @@ export function SkillsPage() {
             </Select>
           </div>
 
+          {showSendSkill && <HttpSendSkill bots={bots} defaultBotId={activeBotId} />}
+
           {isLoading ? (
             <div className="space-y-3">
               {[1, 2, 3].map((i) => (
                 <Skeleton key={i} className="h-32 w-full rounded-xl" />
               ))}
             </div>
-          ) : filteredSkills.length === 0 ? (
+          ) : filteredSkills.length === 0 && showSendSkill ? null : filteredSkills.length === 0 ? (
             <div className="rounded-2xl border-2 border-dashed py-16 px-6 text-center space-y-3 bg-muted/5">
               <Blocks className="h-10 w-10 mx-auto text-muted-foreground/40" />
               <h3 className="text-base font-semibold">
-                {skills.length === 0 ? "还没有创建任何技能" : "没有匹配的技能"}
+                {skills.length === 0 ? "还没有创建自定义技能" : "没有匹配的技能"}
               </h3>
               <p className="text-xs text-muted-foreground max-w-md mx-auto">
                 {skills.length === 0
@@ -394,6 +414,7 @@ export function SkillsPage() {
                         <div className="flex items-center gap-2 shrink-0">
                           <Switch
                             aria-label={`启用技能 ${skill.name}`}
+                            disabled={skill.can_edit === false}
                             checked={skill.enabled}
                             onCheckedChange={(checked) => handleQuickToggle(skill, checked)}
                           />
@@ -443,7 +464,7 @@ export function SkillsPage() {
                             <Play className="h-3 w-3 text-primary" />
                             在线测试
                           </Button>
-                          <Button
+                          {skill.can_edit !== false && <Button
                             variant="ghost"
                             size="sm"
                             className="h-7 px-2 text-xs gap-1"
@@ -451,8 +472,8 @@ export function SkillsPage() {
                           >
                             <Pencil className="h-3 w-3" />
                             编辑
-                          </Button>
-                          {skill.kind !== "builtin" && (
+                          </Button>}
+                          {skill.can_edit !== false && skill.kind !== "builtin" && (
                             <Button
                               variant="ghost"
                               size="icon-sm"
@@ -485,6 +506,13 @@ export function SkillsPage() {
       </div>
         </TabsContent>
 
+        <TabsContent value="templates" className="m-0">
+          <SkillTemplates skills={skills} onUse={(draft) => {
+            setEditingSkill(null);
+            setPreset(draft);
+            setEditorOpen(true);
+          }} />
+        </TabsContent>
         <TabsContent value="router" className="m-0">
           <RouterStudioPanel bots={bots} skills={skills} defaultBotId={activeBotId} />
         </TabsContent>
@@ -494,6 +522,13 @@ export function SkillsPage() {
       <SkillFormDialog
         open={editorOpen}
         skill={editingSkill}
+        preset={preset}
+        onCreated={() => {
+          setActiveTab("library");
+          setSearch("");
+          setCategoryFilter("all");
+          setKindFilter("all");
+        }}
         onOpenChange={setEditorOpen}
       />
 
@@ -647,7 +682,7 @@ function BotMenuAndBindingPanel({
 
             <TabsContent value="bindings" className="m-0 space-y-2">
               {skills.length === 0 ? (
-                <p className="text-xs text-muted-foreground text-center py-6">暂无全局技能</p>
+                <p className="text-xs text-muted-foreground text-center py-6">暂无可用技能</p>
               ) : (
                 <div className="divide-y rounded-xl border max-h-[380px] overflow-y-auto">
                   {skills.map((skill) => {
@@ -698,12 +733,18 @@ function BotMenuAndBindingPanel({
 export function SkillFormDialog({
   open,
   skill,
+  preset,
+  onCreated,
   onOpenChange,
 }: {
   open: boolean;
+  preset?: Partial<SkillInput>;
+  onCreated?: () => void;
   skill: Skill | null;
   onOpenChange: (open: boolean) => void;
 }) {
+  const role = useAuthStore((s) => s.user?.role);
+  const admin = role === "admin" || role === "superadmin";
   const createSkill = useCreateSkill();
   const updateSkill = useUpdateSkill();
   const { toast } = useToast();
@@ -714,7 +755,11 @@ export function SkillFormDialog({
   const [formError, setFormError] = useState("");
 
   useEffect(() => {
-    if (!open) return;
+    if (!open) {
+      setDraft(emptySkillDraft());
+      setExtraConfigText("");
+      return;
+    }
     setFormError("");
     setShowSecret(false);
     if (skill) {
@@ -729,7 +774,7 @@ export function SkillFormDialog({
         triggers:
           skill.triggers.length > 0 ? skill.triggers : [{ mode: "prefix", pattern: "" }],
         endpoint_url: skill.endpoint_url || "",
-        secret: skill.secret || "",
+        secret: "",
         timeout_sec: skill.timeout_sec ?? 15,
         allow_private_net: Boolean(skill.allow_private_net),
         extra_config: skill.extra_config ?? {},
@@ -745,10 +790,10 @@ export function SkillFormDialog({
       });
       setExtraConfigText(formatExtraConfig(skill.extra_config));
     } else {
-      setDraft(emptySkillDraft());
-      setExtraConfigText("");
+      setDraft({ ...emptySkillDraft(), ...preset });
+      setExtraConfigText(formatExtraConfig(preset?.extra_config));
     }
-  }, [open, skill]);
+  }, [open, skill, preset]);
 
   const parsedExtra = useMemo(() => parseExtraConfigJson(extraConfigText), [extraConfigText]);
   const saving = createSkill.isPending || updateSkill.isPending;
@@ -786,13 +831,17 @@ export function SkillFormDialog({
     const cleanTriggers = draft.triggers
       .map((t) => ({ mode: t.mode, pattern: t.pattern.trim() }))
       .filter((t) => t.pattern.length > 0);
-    if (cleanTriggers.length === 0) {
+    if (cleanTriggers.length === 0 && draft.kind !== "builtin") {
       setFormError("请至少配置一条触发规则。");
       return;
     }
     if (draft.kind === "http") {
       if (!draft.endpoint_url?.trim()) {
         setFormError("HTTP 类型技能必须填写接口 URL。");
+        return;
+      }
+      if (skill?.has_secret && draft.endpoint_url.trim() !== skill.endpoint_url && !draft.secret?.trim() && !draft.clear_secret) {
+        setFormError("更换接口地址时，请填写新密钥或明确清除原密钥。");
         return;
       }
       if (parsedExtra.error) {
@@ -827,6 +876,7 @@ export function SkillFormDialog({
       } else {
         await createSkill.mutateAsync(payload);
         toast({ title: "技能已创建" });
+        onCreated?.();
       }
       onOpenChange(false);
     } catch (err: any) {
@@ -836,16 +886,18 @@ export function SkillFormDialog({
 
   return (
     <Dialog open={open} onOpenChange={onOpenChange}>
-      <DialogContent className="sm:max-w-2xl max-h-[90vh] overflow-y-auto">
+      <DialogContent className="w-[calc(100%-2rem)] grid-cols-1 rounded-xl sm:max-w-2xl max-h-[90dvh] overflow-y-auto">
         <DialogHeader>
-          <DialogTitle>{skill ? `编辑技能：${skill.name}` : "新建技能"}</DialogTitle>
+          <DialogTitle>{skill ? `编辑技能：${skill.name}` : preset ? `使用模板 · ${preset.name}` : "新建技能"}</DialogTitle>
           <DialogDescription>
-            配置技能的基本信息、触发匹配方式、后端执行动作以及访问权限与计费规则。
+            {skill?.kind === "builtin" ? "内置技能的修改影响所有账号。只想对单个机器人生效时，请使用账号开关。" :
+              preset?.kind === "http" ? "请在执行配置中填写自己的接口地址。服务收到 POST 请求后需返回包含 reply 字段的 JSON。" :
+              "该技能仅供你的机器人使用。保存前可在执行配置中调整回复内容。"}
           </DialogDescription>
         </DialogHeader>
 
         <form onSubmit={handleSubmit} className="space-y-5">
-          <Tabs defaultValue="basic" className="space-y-4">
+          <Tabs defaultValue={preset && preset.triggers?.[0]?.pattern ? "exec" : "basic"} className="space-y-4">
             <TabsList className="grid grid-cols-3 w-full">
               <TabsTrigger value="basic">基础与触发</TabsTrigger>
               <TabsTrigger value="exec">执行配置</TabsTrigger>
@@ -967,7 +1019,7 @@ export function SkillFormDialog({
                 <div className="flex items-center justify-between p-3 rounded-xl border bg-muted/20">
                   <div>
                     <p className="text-sm font-medium">启用技能</p>
-                    <p className="text-[11px] text-muted-foreground">关闭后全局不响应此技能</p>
+                    <p className="text-[11px] text-muted-foreground">关闭后所有已绑定的机器人都将停用此技能</p>
                   </div>
                   <Switch
                     checked={draft.enabled}
@@ -1031,7 +1083,9 @@ export function SkillFormDialog({
                           type={showSecret ? "text" : "password"}
                           value={draft.secret || ""}
                           onChange={(e) => setDraft((p) => ({ ...p, secret: e.target.value }))}
-                          placeholder="留空不签名，或填写 Webhook 共享密钥"
+                          autoComplete="new-password"
+                          disabled={draft.clear_secret}
+                          placeholder={skill?.has_secret ? "已配置，留空保留现有密钥" : "可选，填写服务端共享密钥"}
                           className="pr-9 font-mono text-xs"
                         />
                         <button
@@ -1043,6 +1097,10 @@ export function SkillFormDialog({
                           {showSecret ? <EyeOff className="h-4 w-4" /> : <Eye className="h-4 w-4" />}
                         </button>
                       </div>
+                      {skill?.has_secret && <label className="flex items-center gap-2 text-sm">
+                        <input type="checkbox" checked={draft.clear_secret ?? false} onChange={(e) => setDraft((p) => ({...p, secret: "", clear_secret: e.target.checked}))} />
+                        保存时清除原密钥
+                      </label>}
                     </div>
                     <div className="space-y-1.5">
                       <Label htmlFor="skill-timeout">超时时间（秒）</Label>
@@ -1050,7 +1108,7 @@ export function SkillFormDialog({
                         id="skill-timeout"
                         type="number"
                         min={1}
-                        max={120}
+                        max={30}
                         value={draft.timeout_sec ?? 15}
                         onChange={(e) =>
                           setDraft((p) => ({ ...p, timeout_sec: Number(e.target.value) }))
@@ -1059,11 +1117,14 @@ export function SkillFormDialog({
                     </div>
                   </div>
 
-                  <div className="flex items-center justify-between p-3 rounded-xl border bg-muted/20">
+                  <p className="text-xs leading-5 text-muted-foreground">
+                    配置密钥后，请求会携带 X-Webot-Secret 和签名，请使用可信的 HTTPS 地址。不要将密钥写入 URL 或扩展配置。
+                  </p>
+                  {admin && <div className="flex items-center justify-between p-3 rounded-xl border bg-muted/20">
                     <div>
-                      <p className="text-sm font-medium">允许访问内网地址（allow_private_net）</p>
+                      <p className="text-sm font-medium">允许访问内网地址</p>
                       <p className="text-xs text-muted-foreground">
-                        默认拦截内网 IP 防止 SSRF；若回调服务部署在同机或局域网请开启。
+                        默认仅访问公网。仅为你信任的本机或局域网服务开启。
                       </p>
                     </div>
                     <Switch
@@ -1072,7 +1133,7 @@ export function SkillFormDialog({
                         setDraft((p) => ({ ...p, allow_private_net: checked }))
                       }
                     />
-                  </div>
+                  </div>}
 
                   <div className="space-y-1.5">
                     <Label htmlFor="skill-extra-config">自定义扩展配置（JSON）</Label>

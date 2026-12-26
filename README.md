@@ -14,7 +14,45 @@
 
 本分支一键部署：在已安装Docker的服务器/NAS执行 `sh deploy.sh`；配置和升级边界见[部署说明](docs/webot-build-release.md#一键docker部署服务器nas)。
 
-<br><br>
+</div>
+
+## webot v2 的微信机器人与自动化
+
+webot 面向个人开发者和小团队。扫码接入微信后，可以用模板配置自动回复，用 HTTP API 收发消息，也可以让机器人按时间发送通知。每个登录账号管理自己的机器人、访客、技能和自动化配置。
+
+| 想完成的事 | 后台入口 |
+| --- | --- |
+| 从业务系统发微信 | **技能菜单 → HTTP API 发送消息 → 接入指南**，使用专用发送令牌 |
+| 收到私聊后查询业务接口，按结果回复或通知号主 | **自动化 → 规则编排**，用[订单查询或转人工示例](docs/automation-rules.md)模拟测试 |
+| 收到私聊、新访客或发送结果 | **自动化 → 事件订阅**，配置[带签名的 HTTPS 回调](docs/webhook-subscriptions.md) |
+| 发送一次性或周期提醒 | **自动化 → 定时任务**，设置[收件人、时间和重复规则](docs/schedules.md) |
+| 创建个人技能 | **技能菜单 → 技能模板库**，六个模板中任选一个，检查触发词、回复或目标接口，保存后生效 |
+
+技能模板库中的静态模板有使用指南、营业时间和查询访客 ID。订单查询、物流跟踪、文本翻译需要自己的服务。以订单查询技能为例，访客发送「查订单 A1038」后，webot 向目标地址 POST JSON，服务从 `query` 读取订单号，从 `user.sender_id` 识别访客，校验查询权限后返回 `{"reply":"订单 A1038 已发货。","consume":false}`。模板中的示例回复只用于说明。
+
+如果业务接口返回订单状态、运单号等数据，可以在规则编排中配置判断条件和回复模板。规则请求中的访客标识位于顶层 `sender_id`。同一条私聊命中规则后，普通技能不会再回复。
+
+**已有部署升级前请先做一致性备份。** 旧数据库没有记录自定义技能的创建人，升级会改变这些技能的可见范围。请先阅读[归属迁移与密钥管理说明](docs/webot-build-release.md#技能归属与密钥迁移)。
+
+## webot v2 的内置 HTTP 发送技能
+
+在 **技能菜单 → HTTP API 发送消息 → 接入指南** 选择机器人，生成专用令牌。用扫码微信先给机器人发一条私聊消息，在调用方设置 `WEBOT_URL` 和 `WEBOT_TOKEN` 后即可测试。使用旧版 Bridge App Token 的调用方需要换成新的机器人发送令牌。
+
+```bash
+curl -i "$WEBOT_URL/bot/v1/message/send" \
+  -H "Authorization: Bearer $WEBOT_TOKEN" \
+  -H 'Content-Type: application/json' \
+  -H 'Idempotency-Key: first-notice-001' \
+  --data '{"content":"webot 接入测试成功"}'
+```
+
+同一通知重试请保留幂等键，发送新通知时换一个键。`accepted` 仅表示微信接口接受，`202` 表示任务尚未完成。参阅 [HTTP 接入指南、Python 示例与排障](docs/http-send-reliability.md)，了解如何指定收件人、发送媒体、排队和查询结果。
+
+## 上游 OpeniLink Hub 资料
+
+以下内容保留上游项目的说明。当前 webot v2 以机器人接入、技能、消息自动化和远程 AI 控制为主，应用市场、安装方式和存储支持以本分支实际实现为准。
+
+<div align="center">
 
 **微信 ClawBot iLink 协议的开源消息管理平台 + App 应用市场**<br>
 **Open-source message management platform + App Marketplace for WeChat ClawBot (iLink protocol)**

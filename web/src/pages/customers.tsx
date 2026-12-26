@@ -727,7 +727,7 @@ function RedemptionCodesTab({
                       </Badge>
                     </TableCell>
                     <TableCell className="text-xs text-muted-foreground">
-                      {item.bot_id ? botNameMap.get(item.bot_id) || item.bot_id.slice(0, 8) : "全部通用"}
+                      {item.bot_id ? botNameMap.get(item.bot_id) || item.bot_id.slice(0, 8) : "我的全部机器人"}
                     </TableCell>
                     <TableCell className="text-right font-mono text-xs tabular-nums">
                       {item.used_count} / {item.max_uses || "∞"}
@@ -969,7 +969,7 @@ export function BatchCreateCodesDialog({
                     <SelectValue />
                   </SelectTrigger>
                   <SelectContent>
-                    <SelectItem value="all">全部账号通用</SelectItem>
+                    <SelectItem value="all">我的全部机器人通用</SelectItem>
                     {bots.map((b) => (
                       <SelectItem key={b.id} value={b.id}>
                         {botDisplayName(b)}

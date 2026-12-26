@@ -13,6 +13,7 @@ export default defineConfig({
   server: {
     port: 5173,
     proxy: {
+      "/bot/v1/": { target: "http://localhost:9800", changeOrigin: true },
       "/api": {
         target: "http://localhost:9800",
         changeOrigin: true,

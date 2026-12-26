@@ -35,6 +35,12 @@ export interface OverviewStats {
   today_denied: number;
 }
 
+export interface SendTokenInfo {
+  enabled: boolean;
+  suffix?: string;
+  created_at?: number;
+}
+
 export type SendJobStatus = "queued" | "preparing" | "sending" | "accepted" | "failed" | "unknown";
 export interface SendJob {
   id: string;
@@ -185,6 +191,14 @@ export const api = {
   listBots: () => request<Bot[]>("/api/bots"),
   botDiagnostics: (botId: string) =>
     request<BotDiagnostics>(`/api/bots/${encodeURIComponent(botId)}/diagnostics`),
+  sendTokenInfo: (id: string, signal: AbortSignal) =>
+    request<SendTokenInfo>(`/api/bots/${encodeURIComponent(id)}/send-token`, { signal, cache: "no-store" }),
+  issueSendToken: (id: string, replace: boolean) =>
+    request<SendTokenInfo & { token: string }>(`/api/bots/${encodeURIComponent(id)}/send-token`, {
+      method: replace ? "PUT" : "POST",
+    }),
+  revokeSendToken: (id: string) =>
+    request(`/api/bots/${encodeURIComponent(id)}/send-token`, { method: "DELETE" }),
   listSendJobs: (botId: string, status = "", cursor = "") => {
     const query = new URLSearchParams({ limit: "25" });
     if (status) query.set("status", status);

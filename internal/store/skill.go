@@ -13,7 +13,7 @@ var (
 	ErrCodeBotMismatch    = errors.New("redemption code not valid for this bot")
 )
 
-// Skill defines a global skill definition that can be attached to bots.
+// Skill is either a shared builtin or a custom definition scoped to one owner.
 type Skill struct {
 	ID             string          `json:"id"`
 	Slug           string          `json:"slug"`
@@ -141,6 +141,7 @@ type OverviewStats struct {
 	TotalCustomers   int   `json:"total_customers"`
 	VIPCustomers     int   `json:"vip_customers"`
 	TodayCalls       int64 `json:"today_calls"`
+	TodayDenied      int64 `json:"today_denied"`
 	TodayPointsSpent int64 `json:"today_points_spent"`
 	TodayMessages    int64 `json:"today_messages"`
 	TotalMessages    int64 `json:"total_messages"`
@@ -148,12 +149,12 @@ type OverviewStats struct {
 
 type SkillStore interface {
 	// Skills
-	CreateSkill(sk *Skill) (*Skill, error)
-	GetSkill(id string) (*Skill, error)
-	GetSkillBySlug(slug string) (*Skill, error)
-	ListSkills() ([]Skill, error)
-	UpdateSkill(sk *Skill) error
-	DeleteSkill(id string) error
+	CreateSkill(userID string, sk *Skill) (*Skill, error)
+	GetSkill(userID, id string) (*Skill, error)
+	GetSkillBySlug(userID, slug string) (*Skill, error)
+	ListSkills(userID string) ([]Skill, error)
+	UpdateSkill(userID string, sk *Skill) error
+	DeleteSkill(userID, id string) error
 	SeedBuiltinSkills() error
 
 	// BotSkills
@@ -165,21 +166,21 @@ type SkillStore interface {
 	UpsertCustomer(botID, senderID string) (*BotCustomer, error)
 	GetCustomer(id string) (*BotCustomer, error)
 	GetCustomerBySender(botID, senderID string) (*BotCustomer, error)
-	ListCustomers(botID, query, plan string, limit, offset int) ([]BotCustomer, int, error)
+	ListCustomers(userID, botID, query, plan string, limit, offset int) ([]BotCustomer, int, error)
 	UpdateCustomer(id string, patch CustomerPatch) error
 	DeductCustomerPoints(customerID string, cost int) error
 	RefundCustomerPoints(customerID string, amount int) error
 
 	// RedemptionCodes
-	CreateRedemptionCodes(codes []RedemptionCode) ([]RedemptionCode, error)
-	ListRedemptionCodes(botID string, limit, offset int) ([]RedemptionCode, int, error)
-	DeleteRedemptionCode(id string) error
+	CreateRedemptionCodes(userID string, codes []RedemptionCode) ([]RedemptionCode, error)
+	ListRedemptionCodes(userID, botID string, limit, offset int) ([]RedemptionCode, int, error)
+	DeleteRedemptionCode(userID, id string) error
 	RedeemCode(botID, customerID, code string, nowUnix int64) (*RedemptionResult, error)
 
 	// UsageLogs & Stats
 	RecordSkillUsage(log *SkillUsageLog) error
 	CountCustomerDailyFreeUsage(botID, customerID, skillID string, dayStartUnix int64) (int, error)
 	CountCustomerDailyTotalUsage(botID, customerID, skillID string, dayStartUnix int64) (int, error)
-	ListSkillUsageLogs(botID, customerID, skillID string, limit int) ([]SkillUsageLog, error)
+	ListSkillUsageLogs(userID, botID, customerID, skillID string, limit int) ([]SkillUsageLog, error)
 	GetOverviewStats(userID string, dayStartUnix int64) (*OverviewStats, error)
 }
